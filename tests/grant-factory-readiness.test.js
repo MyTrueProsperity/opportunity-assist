@@ -60,7 +60,7 @@ test('with no questions and no program, the panel lists what is missing and Draf
     assert.match(item(ready,'questions').detail,/standard grant questions/);
     assert.match(item(ready,'program').detail,/Synthetic Professional Academy/);
     assert.match(item(ready,'portal').detail,/email, phone, address/);
-    assert.ok(item(ready,'questions').fix.action==='attach-application');
+    assert.equal(item(ready,'questions').fix.action,'paste-questions');
 
     a=await draftAll(svc,owner,a);
     assert.equal(a.questions.length,Standard.SET.length);

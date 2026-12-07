@@ -1,12 +1,13 @@
 "use strict";
 // Public application discovery only: bounded GETs through the existing robots,
 // DNS pinning, redirect and private-network protections. Never log in or submit.
-const C=require('./core'),P=require('./parser');
+const C=require('./core'),P=require('./parser'),Portals=require('./portals');
 const F=require('../source-intelligence/fetch-page');
 const MAX_CHARS=100000,MAX_PAGES=3;
 const appCue=/\b(application|apply|proposal|questionnaire|submission form)\b/i;
 const incomplete=/\b(?:sample|example|preview|partial|abridged)\s+(?:application|questions|worksheet)|questions?\s+(?:are|is)\s+(?:not included|omitted)|(?:not|does not|doesn't)\s+(?:include|contain|reflect)\s+(?:all|every|the (?:full|entire|complete|vast majority))|(?:full|complete|remaining)\s+(?:application|questions)\s+(?:is |are )?(?:available|only|inside)\s+(?:in|through|on)\s+(?:the )?(?:portal|online)/i;
 const FAILURE={
+  LOGIN_PORTAL:['Application is behind a login','This funder’s application is behind a login portal. Paste the questions, upload the application, or draft now with OA’s standard questions.'],
   PROGRAM_SELECTION_REQUIRED:['Select the specific grant program','This source is an unresolved funding overview or offers multiple application links. Choose the intended funder program and cycle, then supply its specific official application source.'],
   SOURCE_NOT_FOUND:['Source link is broken','The source returned HTTP 404 or 410. Add the current official program/application link, or upload the complete application.'],
   LOGIN_REQUIRED:['Application requires sign-in','A sign-in form or explicit portal instructions were found. Sign in yourself and upload or paste the complete application.'],
@@ -33,8 +34,10 @@ function diagnosis(meta){
   const attempts=meta.attempts||[];
   // Old NEEDS_UPLOAD records also get an accurate explanation, without rewriting saved data.
   const codes=attempts.map(a=>a.code&&FAILURE[a.code]?a.code:failureCode(a));
-  const code=meta.failure_code||(['PROGRAM_SELECTION_REQUIRED','LOGIN_REQUIRED','INCOMPLETE_APPLICATION','NO_APPLICATION_FOUND','SOURCE_NOT_FOUND','ACCESS_BLOCKED','UNSAFE_URL','FETCH_FAILED'].find(c=>codes.includes(c)))||'NO_SOURCE';
-  const [title,message]=FAILURE[code]||FAILURE.FETCH_FAILED;return {code,title,message};
+  const code=meta.failure_code||(['LOGIN_PORTAL','PROGRAM_SELECTION_REQUIRED','LOGIN_REQUIRED','INCOMPLETE_APPLICATION','NO_APPLICATION_FOUND','SOURCE_NOT_FOUND','ACCESS_BLOCKED','UNSAFE_URL','FETCH_FAILED'].find(c=>codes.includes(c)))||'NO_SOURCE';
+  const [title,message]=FAILURE[code]||FAILURE.FETCH_FAILED;
+  if(code==='LOGIN_PORTAL'&&meta.portal?.name)return {code,title,message:Portals.message(meta.portal,meta.portal.template_id?Portals.template(meta.portal.template_id):null),portal:meta.portal};
+  return {code,title,message};
 }
 function attempt(url,e){
   const code=failureCode(e),http_status=e.httpStatus||Number(String(e.message||'').match(/\bHTTP (\d{3})/)?.[1])||null;
@@ -147,19 +150,24 @@ function publicLoader(maxTextChars){
 }
 async function discover(opportunity,load=null){
   const fetcher=load||publicLoader(MAX_CHARS);
-  const queue=[],visited=new Set(),attempts=[];let entryUrl=null;const start=Date.now();
-  for(const value of [opportunity.application_url,opportunity.source_url,opportunity.funder_url])if(value){try{const url=safeUrl(value);if(!queue.includes(url))queue.push(url);if(!entryUrl)entryUrl=url;}catch(e){attempts.push(attempt(null,e));}}
+  const queue=[],visited=new Set(),attempts=[];let entryUrl=null,portal=null;const start=Date.now();
+  // A login portal is recognized from its address and never fetched: a public
+  // request cannot reach questions behind a sign-in.
+  const notePortal=(url,foundOn=null)=>{const p=Portals.detect(url);if(!p)return false;if(!portal){const t=Portals.templateFor([url,foundOn]);portal={id:p.id,name:p.name,url:publicUrl(url)||null,found_on:foundOn,template_id:t?.id||null};}return true;};
+  for(const value of [opportunity.application_url,opportunity.source_url,opportunity.funder_url])if(value){try{const url=safeUrl(value);if(!entryUrl)entryUrl=url;if(notePortal(url)){attempts.push({url,code:'LOGIN_PORTAL',http_status:null,reason:'Login portal: '+portal.name});continue;}if(!queue.includes(url))queue.push(url);}catch(e){attempts.push(attempt(null,e));}}
   for(let n=0;queue.length&&n<MAX_PAGES&&Date.now()-start<26000;n++){
     const url=queue.shift();if(visited.has(url)){n--;continue;}visited.add(url);
     try{
       const page=await fetcher(url);safeUrl(page.url);
+      for(const l of page.links||[])notePortal(l.url,publicUrl(page.url)||url);
       const applicationLinks=(page.links||[]).filter(l=>/application|proposal|questionnaire/i.test(l.text)&&!/login|sign[ -]?in|archive|previous|sample|guidelines|eligibility|faq/i.test(l.text)).map(l=>publicUrl(l.url)).filter(Boolean);
       if(opportunity.identity_unresolved||new Set(applicationLinks).size>1){attempts.push(attempt(url,issue('PROGRAM_SELECTION_REQUIRED','Select the intended grant program and cycle.')));break;}
       try{const found=analyze(page);return {...found,status:'PUBLIC_APPLICATION_FOUND',url:page.url,sha256:C.hash(found.bytes),attempts};}catch(e){attempts.push(attempt(publicUrl(page.url)||url,e));}
       const links=(page.links||[]).filter(l=>appCue.test(l.text+' '+l.url)&&!/\b(?:login|sign[ -]?in|register|create account|archive|previous|sample)\b/i.test(l.text)).map(l=>({...l,score:(/application|question|proposal/i.test(l.text)?8:0)+(/\.pdf(?:\?|$)/i.test(l.url)?5:0)-(/guidelines|eligibility|faq/i.test(l.text)?4:0)})).sort((a,b)=>b.score-a.score);
-      for(const l of links){try{const next=safeUrl(l.url);if(!visited.has(next)&&!queue.includes(next))queue.push(next);}catch{}}
+      for(const l of links){try{const next=safeUrl(l.url);if(!Portals.detect(next)&&!visited.has(next)&&!queue.includes(next))queue.push(next);}catch{}}
     }catch(e){attempts.push(attempt(url,e));}
   }
+  if(portal){const d=diagnosis({failure_code:'LOGIN_PORTAL',portal});return {status:'NEEDS_UPLOAD',failure_code:d.code,portal,url:entryUrl,attempts,warnings:[d.message+' Nothing has been submitted.']};}
   const d=diagnosis({attempts});return {status:'NEEDS_UPLOAD',failure_code:d.code,url:entryUrl,attempts,warnings:[d.message+' Nothing has been submitted.']};
 }
 function pipelineApplicationId(org,item){const h=C.hash('grant-factory/pipeline/'+org+'/'+item).slice(0,32);return h.slice(0,8)+'-'+h.slice(8,12)+'-5'+h.slice(13,16)+'-a'+h.slice(17,20)+'-'+h.slice(20);}

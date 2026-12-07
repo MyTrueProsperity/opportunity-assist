@@ -15,7 +15,7 @@ const First = require("./first-draft");
 const Guidance = require("./writing-guidance");
 const History = require("./funder-history");
 const Conditions=require("./ai-conditions"),Feedback=require("./reviewer-register");
-const Readiness=require("./readiness"),Standard=require("./standard-questions");
+const Readiness=require("./readiness"),Standard=require("./standard-questions"),Portals=require("./portals"),Intake=require("./question-intake");
 const Requirements=require("./requirements"), Project=require("./project-model"), Proposal=require("./proposal-review"), Attachment=require("./attachment-review"), Eligibility=require("./eligibility");
 const { researchRules } = R;
 const { exportPackage } = require("./export");
@@ -225,7 +225,7 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
   }
   async function importSource(ctx,brain,app,found,selection=null){
     const previous=app.content.application_import||{};
-    const receipt={status:found.status,failure_code:found.failure_code||null,url:found.url,sha256:found.sha256||null,imported_at:C.now(),attempts:found.attempts,warnings:[...found.warnings],review_required:true};
+    const receipt={status:found.status,failure_code:found.failure_code||null,portal:found.portal||null,url:found.url,sha256:found.sha256||null,imported_at:C.now(),attempts:found.attempts,warnings:[...found.warnings],review_required:true};
     const hasWork=!!(app.content.source_document_id||app.questions.length||app.answers.length);
     let candidate=null;
     if(found.status==='PUBLIC_APPLICATION_FOUND'){
@@ -1025,7 +1025,7 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
           answers: [],
         };
         if(source){
-          prepareParsed(app,P.basic(source.blocks.map(b=>({...b,source_document_id:source.id}))),brain);
+          prepareParsed(app,Intake.parse(source.blocks.map(b=>({...b,source_document_id:source.id}))),brain);
           if(!app.questions.length){const d=Import.diagnosis({failure_code:'NO_APPLICATION_FOUND'});app.content.status='NEEDS_INPUT';app.content.application_import={status:'NEEDS_SOURCE_REVIEW',failure_code:d.code,url:null,diagnosis:d,attempts:[],warnings:[d.message],review_required:true};app.content.inputs.push({id:C.randomUUID(),origin:'APPLICATION_IMPORT',status:'OPEN',prompt:d.message,reason:d.title});}
         }else{
           const found=await Import.discover(url?{application_url:url}:{},applicationFetch);
@@ -1082,7 +1082,7 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
         let reading;
         try {reading = await G.load(repo,ctx,brain,app);} catch(e) {reading=G.read([],app);reading.warnings.push(e.message);}
         return {
-          app: {...Feedback.visible(app,brain,ctx.role), content:{...Feedback.visible(app,brain,ctx.role).content,eligibility:C.eligibility(app.content.eligibility,C.authorizedFacts(brain,app.id)).map(r=>Eligibility.effective(r,brain,app.id))},writing_brief: W.brief(brain,app,reading),requirements_checklist:{...Requirements.diagnostics(reading),review_current:Requirements.issues(app,brain).length===0,entries:Requirements.entries(app,brain)},project_validation:{...Project.validate(app.content.project_model,app.content),...(ctx.role!=='OWNER'&&Project.hasRestrictedSources(app.content.project_model,brain)?{totals:null,restricted:true}:{})},proposal_analysis:Proposal.analyze(app,brain),ai_condition_review:Conditions.context(app,brain,reading),readiness:Readiness.evaluate(app,brain,reading),guidance_reviews:app.answers.map(a=>{const q=app.questions.find(q=>q.id===a.question_id),packet=Guidance.guidance(brain,app,reading,q);return {question_id:a.question_id,packet,trace:a.guidance_trace,current:Guidance.current(a.guidance_trace,packet,app,brain,q,a.draft_text)};}),reviewer_issues:Feedback.issues(app,brain),strategy_guidance_review:{packet:Guidance.guidance(brain,app,reading),trace:app.content.strategy_guidance_trace,current:Guidance.current(app.content.strategy_guidance_trace,Guidance.guidance(brain,app,reading),app,brain,null,Guidance.strategyText(app.content.strategy))}},
+          app: {...Feedback.visible(app,brain,ctx.role), content:{...Feedback.visible(app,brain,ctx.role).content,eligibility:C.eligibility(app.content.eligibility,C.authorizedFacts(brain,app.id)).map(r=>Eligibility.effective(r,brain,app.id))},writing_brief: W.brief(brain,app,reading),requirements_checklist:{...Requirements.diagnostics(reading),review_current:Requirements.issues(app,brain).length===0,entries:Requirements.entries(app,brain)},project_validation:{...Project.validate(app.content.project_model,app.content),...(ctx.role!=='OWNER'&&Project.hasRestrictedSources(app.content.project_model,brain)?{totals:null,restricted:true}:{})},proposal_analysis:Proposal.analyze(app,brain),ai_condition_review:Conditions.context(app,brain,reading),readiness:Readiness.evaluate(app,brain,reading),question_intake:(()=>{const k=Portals.forApp(app);return {...k,message:Portals.message(k.portal,k.template)};})(),guidance_reviews:app.answers.map(a=>{const q=app.questions.find(q=>q.id===a.question_id),packet=Guidance.guidance(brain,app,reading,q);return {question_id:a.question_id,packet,trace:a.guidance_trace,current:Guidance.current(a.guidance_trace,packet,app,brain,q,a.draft_text)};}),reviewer_issues:Feedback.issues(app,brain),strategy_guidance_review:{packet:Guidance.guidance(brain,app,reading),trace:app.content.strategy_guidance_trace,current:Guidance.current(app.content.strategy_guidance_trace,Guidance.guidance(brain,app,reading),app,brain,null,Guidance.strategyText(app.content.strategy))}},
           brain: repo.publicBrain(brain, ctx, app.id, app),
           snapshots: await repo.db.select("gf_snapshots", {
             org_id: "eq." + ctx.org_id,
@@ -1257,12 +1257,23 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
           app.content.original_source_document_ids=[...new Set([...(app.content.original_source_document_ids||[]),app.content.source_document_id])];
         }
         app.content.source_document_id=source.id;
-        const parsed=P.basic(source.blocks.map(b=>({...b,source_document_id:source.id})));
+        const parsed=Intake.parse(source.blocks.map(b=>({...b,source_document_id:source.id})));
         Standard.release(app);
         if(!app.questions.length&&!app.answers.length)prepareParsed(app,parsed,brain);
         else app.content.reconciliation_preview=Requirements.preview(app,parsed,await G.load(repo,ctx,brain,app),brain);
         app.content.parser_reviewed=false;app.content.requirements_review=null;
         app.content.application_import={...app.content.application_import,status:'USER_PROVIDED_APPLICATION',review_required:true};
+      }else if(action==='apply_portal_template'){
+        // Likely questions from a shared portal form (fix plan 1.4). Steps the
+        // template has not captured are covered by OA's standard questions.
+        const t=Portals.template(C.str(body.template_id||'',100));
+        if(!t)C.fail('Portal template not found.',404);
+        if(app.questions.length&&!Standard.only(app))C.fail('This application already has the funder’s own questions. A template would replace them.',409);
+        Standard.release(app);
+        const missing=Portals.summary(t).missing_steps;
+        app.questions=[...Portals.questions(t),...(missing.length?Standard.questions():[])];
+        app.content.portal_template={id:t.id,version:t.version,applied_at:C.now(),missing_steps:missing};
+        if(missing.length)app.content.standard_questions={version:Standard.VERSION,applied_at:C.now()};
       }else if(action==='prepare_first_draft'){
         // Draft now (fix plan 1.1). Only true blockers stop it; everything else
         // becomes a note on the draft. Missing questions fall back to OA's
@@ -1274,7 +1285,7 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
         if(body.source_warning)app.content.warnings=[...new Set([...(app.content.warnings||[]),C.str(body.source_warning,1000)])];
         Conditions.record(app,brain,reading);
         First.prepare(brain,app,reading);
-        app.content.first_draft={...app.content.first_draft,flags:Readiness.flags(Readiness.evaluate(app,brain,reading)),standard_questions:Standard.only(app)};
+        app.content.first_draft={...app.content.first_draft,flags:Readiness.flags(Readiness.evaluate(app,brain,reading)),standard_questions:app.questions.some(q=>q.standard_set),portal_template:app.content.portal_template?.id||null};
       }else if(action==='first_draft_question'){
         if(!app.content.first_draft)C.fail('Start Prepare first draft first.');
         const q=app.questions.find(q=>q.id===body.question_id);if(!q)C.fail('Question not found',404);
@@ -1397,8 +1408,6 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
       } else if (action === "confirm_parser") {
         Requirements.review(app,brain,await G.load(repo,ctx,brain,app),body,ctx);
       } else if (action === "draft") {
-        if (!app.content.parser_reviewed)
-          C.fail("First check the questions against the funder's application, then choose Confirm extraction review at the top of Questions & drafts. Adding or changing a question requires this check again.");
         if (!app.content.strategy?.approved)
           C.fail("Open Strategy & eligibility, choose your program, and save a reviewed strategy before drafting.");
         const q = app.questions.find((q) => q.id === body.question_id);
