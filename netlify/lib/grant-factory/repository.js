@@ -281,7 +281,7 @@ function repository(env = process.env, fetcher = fetch, db = createDb(env, fetch
       if (!opportunity) fail("The opportunity behind this pipeline item is unavailable",404);
       // Follow only the records linked to this organization's owned pipeline item.
       const [funding_program] = opportunity.funding_program_id ? await db.select("funding_programs", {
-        id:"eq."+id(opportunity.funding_program_id),select:"id,source_name,canonical_program_name,source_url,application_url,review_status,last_verified_at",limit:1,
+        id:"eq."+id(opportunity.funding_program_id),select:"id,source_name,canonical_program_name,source_url,application_url,review_status,last_verified_at,award_min,award_max",limit:1,
       }) : [];
       const [funding_cycle] = opportunity.source_cycle_id && opportunity.funding_program_id ? await db.select("funding_cycles", {
         id:"eq."+id(opportunity.source_cycle_id),program_id:"eq."+id(opportunity.funding_program_id),select:"id,cycle_key,deadline,status",limit:1,

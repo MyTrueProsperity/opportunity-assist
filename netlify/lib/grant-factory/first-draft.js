@@ -35,22 +35,61 @@ function direct(q,brain,app){
   const text=values[0];if(C.limits.check(text,q).over)return null;
   return {answer:text,evidence_ids:facts.map(f=>f.id),status:'DRAFTED',warnings:[],missing_information:[],method:'APPROVED_FIELD_COPY'};
 }
+// Rank programs against this funder (fix plan 1.3): the funder's wording and
+// focus, the geography and population it names, and the approved facts and
+// results behind each program. Planned programs are kept; completed and
+// discontinued ones are not offered.
+const GENERIC=new Set('program programs organization community project services people support delivery activities provide through development nonprofit impact results outcomes funded funding application grant grants describe explain current future existing'.split(' '));
+function words(s){return [...new Set(String(s||'').toLowerCase().match(/[a-z]{5,}/g)||[])].filter(w=>!GENERIC.has(w));}
+function rankPrograms(brain,app){
+  const c=app.content||{},live=brain.programs.filter(p=>!['COMPLETED','DISCONTINUED'].includes(p.status));
+  const list=v=>Array.isArray(v)?v.join(' '):String(v||'');
+  const text=[c.grant_program_name,c.funding_purpose,c.funder_priorities,c.rubric_or_scoring,list(c.eligible_applicants),list(c.eligible_geographies),...(app.questions||[]).map(q=>q.question_text)].join(' ').toLowerCase();
+  const place=[list(c.eligible_geographies),c.funding_purpose,c.funder_priorities,c.grant_program_name].join(' ').toLowerCase();
+  const facts=C.authorizedFacts(brain,app.id).filter(f=>!f.research&&f.program_id&&(!f.org_id||f.org_id===app.org_id));
+  return live.map(p=>{
+    const tags=(p.tags||[]).filter(t=>t&&new RegExp('(?:^|[^a-z0-9])'+String(t).toLowerCase().replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'(?:$|[^a-z0-9])').test(text));
+    const shared=words([p.name,p.description,p.target_population_summary].join(' ')).filter(w=>new RegExp('\\b'+w+'\\b').test(text));
+    const geo=String(p.primary_geography||'').split(/[,;/]|\band\b/).map(x=>x.trim().toLowerCase()).filter(x=>x.length>=3&&place.includes(x));
+    const own=facts.filter(f=>f.program_id===p.id),results=own.filter(isResult).length;
+    const score=tags.length*3+Math.min(shared.length,5)+geo.length*2+Math.min(results,5)*1.5+Math.min(own.length,12)*0.25+(p.status==='ACTIVE'?1:0);
+    const reasons=[tags.length?'matches the funder’s focus on '+tags.join(', '):null,shared.length?'its description shares '+shared.slice(0,4).join(', '):null,
+      geo.length?'serves '+geo.join(', '):null,results?results+' approved result'+(results===1?'':'s'):own.length?own.length+' approved fact'+(own.length===1?'':'s')+', no approved results yet':'no approved facts yet',
+      p.status==='ACTIVE'?'running today':null].filter(Boolean);
+    return {id:p.id,name:p.name,score,signal:tags.length+shared.length+geo.length,results,facts:own.length,reasons};
+  }).sort((a,b)=>b.score-a.score||b.results-a.results||b.facts-a.facts);
+}
+function sentence(reasons){const r=reasons.join('; ');return r.charAt(0).toUpperCase()+r.slice(1)+'.';}
+function choosePrimary(brain,app,ranked){
+  const live=brain.programs.filter(p=>!['COMPLETED','DISCONTINUED'].includes(p.status));
+  const r=C.recommend({...app.content,questions:app.questions},live),top=r.ranked[0];
+  if(top?.score){
+    // A tie on the funder's own terms goes to the program with more approved evidence.
+    const tied=r.ranked.filter(x=>x.score===top.score).map(x=>x.program_id);
+    const best=tied.length>1?ranked.find(x=>tied.includes(x.id))?.id||top.program_id:top.program_id;
+    const chosen=r.ranked.find(x=>x.program_id===best);
+    const fit=ranked.find(x=>x.id===best);
+    return {id:best,reason:chosen.reasons.join('; ')+(tied.length>1?'; Another program also matches; OA chose this one on overall fit ('+(fit?.reasons||[]).join('; ')+'). Review this proposed choice.':'')};
+  }
+  const text=JSON.stringify([app.content.grant_program_name,app.content.funding_purpose,app.questions.map(q=>q.question_text)]).toLowerCase();
+  const byWords=live.map(p=>{const hits=words(p.name+' '+(p.description||'')).filter(w=>new RegExp('\\b'+w+'\\b').test(text));return {p,hits};}).sort((a,b)=>b.hits.length-a.hits.length);
+  if(byWords[0]?.hits.length>=2)return {id:byWords[0].p.id,reason:'Program description matches '+byWords[0].hits.slice(0,5).join(', ')+'. This is a proposed fit; confirm the funded scope.'};
+  if(live.length===1)return {id:live[0].id,reason:'The organization has one available program. Review this proposed selection.'};
+  // Otherwise the best overall fit, provided it has some evidence or signal.
+  // Programs without approved facts or any match are not guessed.
+  const best=ranked[0];
+  if(best&&best.score>0&&(best.signal>0||best.facts>0))return {id:best.id,reason:(best.signal?'':'No program matched the funder’s wording. ')+'Suggested because it '+(best.results?'has the most approved results ('+best.results+')':best.signal?'fits best: '+best.reasons.join('; '):'has the most approved facts ('+best.facts+')')+'. Review this choice.'};
+  return null;
+}
+// OA's suggested program, with up to two supporting programs and the runner-up.
 function chooseProgram(brain,app){
   if(app.content.primary_program_id)return null;
-  const live=brain.programs.filter(p=>!['COMPLETED','DISCONTINUED'].includes(p.status));
-  const r=C.recommend({...app.content,questions:app.questions},live),top=r.ranked[0],second=r.ranked[1];
-  if(top?.score)return {id:top.program_id,reason:top.reasons.join('; ')+(second?.score===top.score?'; Another program also matches. Review this proposed choice.':'')};
-  const text=JSON.stringify([app.content.grant_program_name,app.content.funding_purpose,app.questions.map(q=>q.question_text)]).toLowerCase();
-  const generic=new Set('program organization community project services people support delivery activities provide through development nonprofit impact results outcomes funded funding application grant describe explain current future existing'.split(' '));
-  const ranked=live.map(p=>{const words=[...new Set((p.name+' '+(p.description||'')).toLowerCase().match(/[a-z]{5,}/g)||[])].filter(w=>!generic.has(w));const hits=words.filter(w=>new RegExp('\\b'+w+'\\b').test(text));return {p,hits};}).sort((a,b)=>b.hits.length-a.hits.length);
-  if(ranked[0]?.hits.length>=2)return {id:ranked[0].p.id,reason:'Program description matches '+ranked[0].hits.slice(0,5).join(', ')+'. This is a proposed fit; confirm the funded scope.'};
-  if(live.length===1)return {id:live[0].id,reason:'The organization has one available program. Review this proposed selection.'};
-  // No wording match: prefer the program with the most approved results, then
-  // the most approved facts. Programs without approved facts are not guessed.
-  const facts=C.authorizedFacts(brain,app.id).filter(f=>!f.research&&f.program_id&&(!f.org_id||f.org_id===app.org_id));
-  const scored=live.map(p=>{const own=facts.filter(f=>f.program_id===p.id);return {p,results:own.filter(isResult).length,facts:own.length};}).sort((a,b)=>b.results-a.results||b.facts-a.facts);
-  if(scored[0]?.facts)return {id:scored[0].p.id,reason:'No program matched the funder’s wording. Suggested because it has the most approved '+(scored[0].results?'results ('+scored[0].results+')':'facts ('+scored[0].facts+')')+'. Review this choice.'};
-  return null;
+  const ranked=rankPrograms(brain,app),pick=choosePrimary(brain,app,ranked);
+  if(!pick)return null;
+  const top=ranked.find(r=>r.id===pick.id),rest=ranked.filter(r=>r.id!==pick.id);
+  const supporting=rest.filter(r=>r.signal>0&&r.score>=Math.max(1,(top?.score||0)*0.5)).slice(0,2).map(r=>({id:r.id,name:r.name,reason:sentence(r.reasons)}));
+  const runner=rest[0]?{id:rest[0].id,name:rest[0].name,reason:sentence(rest[0].reasons)}:null;
+  return {...pick,supporting,runner_up:runner};
 }
 // An approved fact that reports something that already happened (not a plan or projection).
 const RESULT_WORDS=/outcome|result|impact|alumni|graduat|complet|served|participants?|achiev|placement|employ|retention|enrolled|earned|increase|improv|cohort/i;
@@ -84,4 +123,4 @@ function needsInput(q,app){
   if(['CERTIFICATION','SIGNATURE'].includes(q.question_type)||forbidden.test(q.question_text))return 'A person must provide or authorize this commitment, signature, financial detail or protected identifier: '+q.question_text;
   return 'Provide the exact value or decision required for: '+q.question_text;
 }
-module.exports={direct,prepare,pending,signature,needsInput,forbidden,chooseProgram,requiresDecision,isResult,fields,key};
+module.exports={direct,prepare,pending,signature,needsInput,forbidden,chooseProgram,rankPrograms,requiresDecision,isResult,fields,key};

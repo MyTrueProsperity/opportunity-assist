@@ -63,6 +63,7 @@ function metadata(item){
     opportunity_id:o.id||item.opportunity_id,funding_program_id:p.id||o.funding_program_id||null,
     source_cycle_id:c.id||o.source_cycle_id||null,source_cycle_key:c.cycle_key||null,source_cycle_status:c.status||null,
     source_url:publicUrl(o.source_url),funder_url:publicUrl(p.source_url),application_url:publicUrl(p.application_url),
+    award_min:Number.isFinite(Number(p.award_min))&&p.award_min!=null?Number(p.award_min):null,award_max:Number.isFinite(Number(p.award_max))&&p.award_max!=null?Number(p.award_max):null,
     source:o.source||null,review_status:p.review_status||null,verified_at:o.source_verified_at||p.last_verified_at||null,
     fields:{...fields},program_identity_unresolved:!p.canonical_program_name,cycle_unconfirmed:true,
     identity_review_required:true,warnings,

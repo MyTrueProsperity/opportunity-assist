@@ -16,6 +16,7 @@ const Guidance = require("./writing-guidance");
 const History = require("./funder-history");
 const Conditions=require("./ai-conditions"),Feedback=require("./reviewer-register");
 const Readiness=require("./readiness"),Standard=require("./standard-questions"),Portals=require("./portals"),Intake=require("./question-intake");
+const Giving=require("./funder-giving"),Amount=require("./request-amount");
 const Requirements=require("./requirements"), Project=require("./project-model"), Proposal=require("./proposal-review"), Attachment=require("./attachment-review"), Eligibility=require("./eligibility");
 const { researchRules } = R;
 const { exportPackage } = require("./export");
@@ -202,7 +203,44 @@ function validationFeedback(rejection) {
     problems: problems.map((p) => ({ section: p.section || null, text: String(p.text || "").slice(0, 160), reason: String(p.reason || "").slice(0, 200) })),
   };
 }
-function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
+function service(repo, ai, { dispatch = null, applicationFetch = null, givingLoader = null } = {}) {
+  // OA's suggestions for the program and request amount (fix plan 1.3). Each
+  // is labeled PROPOSED until a person accepts or changes it. givingLoader
+  // reads IRS filing totals from ProPublica's public API; without it (tests,
+  // local previews) no lookup is made.
+  async function suggest(app, brain) {
+    let changed = false;
+    if (!app.content.primary_program_id) {
+      const pick = First.chooseProgram(brain, app);
+      if (pick) {
+        app.content.primary_program_id = pick.id;
+        app.content.program_selection = { status: "PROPOSED", reason: pick.reason, supporting: pick.supporting || [], runner_up: pick.runner_up || null, prepared_at: C.now(), requires_review: true };
+        if (!(app.content.secondary_program_ids || []).length && pick.supporting?.length) app.content.secondary_program_ids = pick.supporting.map((p) => p.id);
+        changed = true;
+      }
+    }
+    if (app.content.request_amount == null || app.content.request_amount === "") {
+      if (!app.content.funder_giving && givingLoader && (app.content.funder_ein || app.content.funder_name)) {
+        app.content.funder_giving = await Giving.lookup({ ein: app.content.funder_ein, name: app.content.funder_name }, givingLoader());
+        changed = true;
+      }
+      // Only a real suggestion is saved; "not enough award data yet" is shown
+      // live in the readiness panel, so it never changes the application.
+      const rec = Amount.recommend(app);
+      if (rec.amount) {
+        app.content.amount_selection = { ...rec, status: "PROPOSED", prepared_at: C.now() };
+        app.content.request_amount = rec.amount;
+        changed = true;
+      }
+    }
+    return changed;
+  }
+  // Recompute an amount OA suggested (never one a person set) after new giving data.
+  async function refreshAmount(app, brain) {
+    const sel = app.content.amount_selection;
+    if (sel?.status === "PROPOSED" && Number(app.content.request_amount) === sel.amount) app.content.request_amount = null;
+    if (app.content.request_amount == null || app.content.request_amount === "") await suggest(app, brain);
+  }
   const call = (ctx, task, data, meta) =>
     repo.run(ctx, task, async () => {
       const r = await ai.call(task, data);
@@ -1149,15 +1187,9 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
           C.fail("Submitted applications are immutable. Create a new application for a new cycle.", 409);
         // OA proposes the program rather than stopping (fix plan 1.1/1.3); the
         // choice is labeled as a suggestion for review.
-        let prepared = false;
-        if (!app.content.primary_program_id) {
-          const pick = First.chooseProgram(brain, app);
-          if (!pick)
-            C.fail("OA could not match a program to this funder, and none of your programs has approved facts yet. Choose a program under Edit details & strategy.");
-          app.content.primary_program_id = pick.id;
-          app.content.program_selection = { status: "PROPOSED", reason: pick.reason, prepared_at: C.now(), requires_review: true };
-          prepared = true;
-        }
+        let prepared = await suggest(app, brain);
+        if (!app.content.primary_program_id)
+          C.fail("OA could not match a program to this funder, and none of your programs has approved facts yet. Choose a program under Edit details & strategy.");
         // Keep the AI conditions that will govern this strategy on the application.
         const reading = await G.load(repo, ctx, brain, app);
         Conditions.gate(app, brain, reading);
@@ -1240,6 +1272,7 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
         const facts=C.authorizedFacts(brain,app.id).filter(f=>(!f.org_id||f.org_id===ctx.org_id)&&!f.research&&(!f.program_id||f.program_id===app.content.primary_program_id));
         const data=await call(ctx,'funder_history',{funder:app.content.funder_name,application:app.content.grant_program_name,sources,evidence:facts,questions:app.questions.map(q=>q.question_text),methodology_rules:METHODOLOGY.rules});
         app.content.funder_history=History.grounded(data,sources,facts);
+        await refreshAmount(app,brain);
       }else if(action==='attach_funder_history'){
         let source=brain.documents.find(d=>d.id===body.source_document_id&&C.visible(d,ctx.role));
         if(body.base64){source=await upload(ctx,brain,{...body,document_type:'GRANT_REPORT'});brain=await repo.brain(ctx);}
@@ -1263,6 +1296,16 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
         else app.content.reconciliation_preview=Requirements.preview(app,parsed,await G.load(repo,ctx,brain,app),brain);
         app.content.parser_reviewed=false;app.content.requirements_review=null;
         app.content.application_import={...app.content.application_import,status:'USER_PROVIDED_APPLICATION',review_required:true};
+      }else if(action==='accept_suggestion'){
+        const key=body.item==='program'?'program_selection':body.item==='amount'?'amount_selection':null;
+        if(!key)C.fail('Choose a suggestion to accept.');
+        if(app.content[key]?.status!=='PROPOSED')C.fail('There is no OA suggestion to accept here.',409);
+        app.content[key]={...app.content[key],status:'CONFIRMED',confirmed_by:ctx.user_id,confirmed_at:C.now()};
+      }else if(action==='funder_giving'){
+        if(!givingLoader)C.fail('Looking up funder giving is not available here.',503);
+        if(body.ein!=null&&body.ein!==''){const e=Giving.ein(body.ein);if(!e)C.fail('Enter the funder’s 9-digit EIN.');app.content.funder_ein=Giving.formatEin(e);}
+        app.content.funder_giving=await Giving.lookup({ein:app.content.funder_ein,name:app.content.funder_name},givingLoader());
+        await refreshAmount(app,brain);
       }else if(action==='apply_portal_template'){
         // Likely questions from a shared portal form (fix plan 1.4). Steps the
         // template has not captured are covered by OA's standard questions.
@@ -1284,6 +1327,7 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
         Standard.apply(app);
         if(body.source_warning)app.content.warnings=[...new Set([...(app.content.warnings||[]),C.str(body.source_warning,1000)])];
         Conditions.record(app,brain,reading);
+        await suggest(app,brain);
         First.prepare(brain,app,reading);
         app.content.first_draft={...app.content.first_draft,flags:Readiness.flags(Readiness.evaluate(app,brain,reading)),standard_questions:app.questions.some(q=>q.standard_set),portal_template:app.content.portal_template?.id||null};
       }else if(action==='first_draft_question'){
@@ -1333,13 +1377,14 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
       } else if (action === "save_application") {
         const previousSources=C.hash([app.content.source_document_id,app.content.additional_source_document_ids||[]]);
         const previousStrategyInputs=strategyInputHash(app,brain);
-        const previousProgram=app.content.primary_program_id||null;
+        const previousProgram=app.content.primary_program_id||null,previousAmount=app.content.request_amount??null,previousEin=app.content.funder_ein||null;
         const keys = [
           "funder_name",
           "grant_program_name",
           "application_cycle",
           "deadline",
           "request_amount",
+          "funder_ein",
           "primary_program_id",
           "secondary_program_ids",
           "additional_source_document_ids",
@@ -1353,6 +1398,7 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
         for(const k of ["funding_purpose","funder_priorities","rubric_or_scoring","match_requirement","grant_period"])if(k in body.application)app.content[k]=C.str(body.application[k]||"",12000);
         for(const k of ["allowable_costs","prohibited_costs"])if(k in body.application){if(!Array.isArray(body.application[k])||body.application[k].length>30)C.fail("Provide a bounded list of funder cost rules.");app.content[k]=body.application[k].map(v=>C.str(v,1000));}
         if(app.content.request_amount!=null && (!Number.isFinite(app.content.request_amount)||app.content.request_amount<0))C.fail("Enter a valid nonnegative request amount.");
+        if("funder_ein" in body.application){const e=body.application.funder_ein?Giving.ein(body.application.funder_ein):null;if(body.application.funder_ein&&!e)C.fail("Enter the funder’s 9-digit EIN.");app.content.funder_ein=e?Giving.formatEin(e):null;}
         if (
           app.content.primary_program_id &&
           !brain.programs.some((p) => p.id === app.content.primary_program_id)
@@ -1383,6 +1429,10 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
         }
         // An OA-suggested program becomes the person's choice when they pick a
         // different program or approve the strategy built on the suggestion.
+        const amountProposed = app.content.amount_selection?.status === "PROPOSED";
+        if (amountProposed && ("request_amount" in body.application && (app.content.request_amount ?? null) !== previousAmount || body.application.strategy_approved))
+          app.content.amount_selection = { ...app.content.amount_selection, status: "CONFIRMED", confirmed_by: ctx.user_id, confirmed_at: C.now() };
+        if ((app.content.funder_ein || null) !== previousEin) { app.content.funder_giving = null; if (givingLoader) await refreshAmount(app, brain); }
         const proposed = app.content.program_selection?.status === "PROPOSED";
         if (proposed && (body.application.strategy_approved || ("primary_program_id" in body.application && body.application.primary_program_id !== previousProgram)))
           app.content.program_selection = { ...app.content.program_selection, status: "CONFIRMED", confirmed_by: ctx.user_id, confirmed_at: C.now() };

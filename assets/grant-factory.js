@@ -672,6 +672,15 @@
     // Fix plan 1.1: one checklist of what stands between this application and a
     // draft. Each status is a word plus a symbol, so it reads without color.
     const READY_STATUS={DONE:['✓','Done','is-done'],SUGGESTED:['●','Check','is-check'],BLOCKER:['✕','Blocked','is-blocked']};
+    // The funder's yearly giving from its IRS filings, with the source.
+    function givingView(locked){
+      const g=s.app.content.funder_giving,sel=s.app.content.amount_selection;let out='';
+      if(g?.status==='FOUND'){const f=g.latest;out='<p class="gf-note">IRS filings: '+esc(g.name)+' (EIN '+esc(g.ein)+')'+(f?.grants_paid!=null?' paid $'+Number(f.grants_paid).toLocaleString('en-US')+' in grants in its '+esc(f.tax_year)+' filing year ('+esc(f.form)+')':'')+'. Source: <a href="'+esc(g.source_url)+'" target="_blank" rel="noopener">ProPublica Nonprofit Explorer</a>.</p>';}
+      else if(g?.status==='AMBIGUOUS')out='<p class="gf-note">Several funders match “'+esc(g.query)+'” in IRS filings: '+g.candidates.map(c=>esc(c.name+' ('+[c.city,c.state].filter(Boolean).join(', ')+', EIN '+c.ein+')')).join('; ')+'. Add the right EIN under Edit details & strategy.</p>';
+      else if(g?.status)out='<p class="gf-note">IRS giving: '+esc(g.reason||'no record found for this funder')+'</p>';
+      if(sel?.math&&sel.status==='PROPOSED')out+='<p class="gf-note">How OA suggested the amount: '+esc(sel.math)+'</p>';
+      return out+(!locked?btn('funder-giving',g?'Check IRS giving again':'Look up IRS giving'):'');
+    }
     function readinessFix(i){
       const f=i.fix;if(!f)return '';
       if(f.tab)return '<button type="button" class="btn btn-ghost btn-sm" data-apptab="'+esc(f.tab)+'">'+esc(f.label||'Open')+'</button>';
@@ -685,7 +694,7 @@
         :'<button type="button" class="btn btn-primary" disabled aria-describedby="gf-ready-stop">Draft now</button>';
       return '<section class="gf-card gf-readiness" aria-labelledby="gf-ready-title"><div class="gf-row"><h3 id="gf-ready-title">What’s between this application and a draft</h3>'+(r.ai_badge?'<span class="gf-ai-badge">'+esc(r.ai_badge)+'</span>':'')+'</div>'+
         '<ul class="gf-ready-list">'+r.items.map(i=>{const [mark,word,cls]=READY_STATUS[i.status]||READY_STATUS.SUGGESTED;
-          return '<li class="gf-ready-item '+cls+'"><span class="gf-ready-status"><span aria-hidden="true">'+mark+'</span> '+word+'</span><span class="gf-ready-text"><strong>'+esc(i.label)+'</strong> '+esc(i.detail)+'</span>'+readinessFix(i)+'</li>';}).join('')+'</ul>'+
+          return '<li class="gf-ready-item '+cls+'"><span class="gf-ready-status"><span aria-hidden="true">'+mark+'</span> '+word+'</span><span class="gf-ready-text"><strong>'+esc(i.label)+'</strong> '+esc(i.detail)+'</span><span class="gf-ready-fixes">'+(i.accept?btn('accept-suggestion','Accept',i.accept.item,true):'')+readinessFix(i)+'</span></li>';}).join('')+'</ul>'+
         '<div class="gf-ready-actions">'+draft+'<p class="gf-note" id="gf-ready-stop">'+(blocked?'Draft now is stopped by '+(blocked===1?'the item':'the '+blocked+' items')+' marked Blocked.':'Items marked Check become notes on the draft. Saved answers are kept. Draft now uses your workspace’s AI allowance; final approval still needs your review of the questions, strategy and claims.')+'</p></div></section>';
     }
     // Notes that travel with the draft, plus the kept standard-question draft.
@@ -1175,12 +1184,12 @@
                 : btn("strategy", "Generate strategy"))
             : "") +
           "</div>" + strategyStatus() + "<p><strong>Selected program:</strong> " +
-          esc(p?.name || "Not selected") +
+          esc(p?.name || "Not selected") + (a.program_selection?.status==='PROPOSED'?' (OA suggested)':'') +
           '</p><p class="gf-note">Request amount: ' +
-          esc(a.request_amount ?? "Not set") +
+          esc(a.request_amount!=null&&a.request_amount!==''?'$'+Number(a.request_amount).toLocaleString('en-US'):"Not set") + (a.amount_selection?.status==='PROPOSED'&&a.amount_selection.amount===Number(a.request_amount)?' (OA suggested)':'') +
           " · Deadline: " +
           esc(a.deadline || "Not confirmed") +
-          "</p>" +
+          "</p>" + givingView(locked) +
           (a.recommendation?.ranked || [])
             .slice(0, 3)
             .map(
@@ -1466,6 +1475,13 @@
             message(s.app.content.reconciliation_preview?'Source imported. Review the proposed repairs before applying them.':'Source check completed. Review the application source result.');
           });
           retryDialog.querySelector('[type="submit"]').textContent='Check source';
+        }else if(action==='accept-suggestion'){
+          await mutate('accept_suggestion',{item:id});
+          message(id==='program'?'Program accepted.':'Request amount accepted.');
+        }else if(action==='funder-giving'){
+          await mutate('funder_giving');
+          const g=s.app.content.funder_giving;
+          message(g?.status==='FOUND'?'IRS giving found for '+g.name+'.':g?.status==='AMBIGUOUS'?'Several funders match this name. Add the funder’s EIN under Edit details & strategy.':(g?.reason||'No IRS giving record was found for this funder.'),g?.status!=='FOUND');
         }else if(action==='paste-questions'){
           const box=main.querySelector('#gf-paste');
           if(box){box.scrollIntoView({block:'center',behavior:'smooth'});box.focus();}
@@ -1974,6 +1990,7 @@
           dialog(
             "Application details & strategy",
             field("funder", "Funder", a.funder_name) +
+              field("funder_ein", "Funder EIN (optional; finds its IRS giving history)", a.funder_ein) +
               field("title", "Grant name", a.grant_program_name) +
               field("cycle", "Application cycle", a.application_cycle) +
               field(
@@ -2041,6 +2058,7 @@
               await mutate("save_application", {
                 application: {
                   funder_name: f.get("funder"),
+                  funder_ein: f.get("funder_ein") || null,
                   grant_program_name: f.get("title"),
                   application_cycle: f.get("cycle"),
                   deadline: f.get("deadline"),

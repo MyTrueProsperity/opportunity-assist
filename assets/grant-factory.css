@@ -346,6 +346,7 @@
 .gf-ready-list { list-style: none; margin: 12px 0; padding: 0; }
 .gf-ready-item { display: grid; grid-template-columns: 7.5rem 1fr auto; gap: 12px; align-items: start; padding: 10px 12px; margin: 0 0 6px; border-left: 4px solid #c8d6d9; border-radius: 4px; background: #fbfcfc; }
 .gf-ready-item .btn { white-space: nowrap; }
+.gf-ready-fixes { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 .gf-ready-status { font-weight: 600; font-size: 0.88rem; }
 .gf-ready-text strong { margin-right: 6px; }
 .gf-ready-item.is-check { border-left: 4px dashed #8a6d1f; background: #fffdf6; }

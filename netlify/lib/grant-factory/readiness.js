@@ -13,7 +13,7 @@
 // This model only decides whether a first draft may be written. Final approval
 // and export keep every existing check in core.qa.
 const C=require('./core'),Conditions=require('./ai-conditions'),First=require('./first-draft'),
-  Eligibility=require('./eligibility'),Standard=require('./standard-questions'),Portals=require('./portals');
+  Eligibility=require('./eligibility'),Standard=require('./standard-questions'),Portals=require('./portals'),Amount=require('./request-amount');
 const VERSION='GRANT_READINESS_2026-12-07';
 const DONE='DONE',SUGGESTED='SUGGESTED',BLOCKER='BLOCKER';
 const DAY=86400000;
@@ -41,20 +41,31 @@ function questionsItem(app,reading){
   return [DONE,loaded+' and checked.'];
 }
 function programItem(app,brain){
-  const fix={action:'application-details',field:'program',label:'Change program'};
-  const current=brain.programs.find(p=>p.id===app.content.primary_program_id);
-  if(current&&app.content.program_selection?.status!=='PROPOSED')return [DONE,current.name];
-  if(current)return [SUGGESTED,'OA suggested '+current.name+'. '+(app.content.program_selection?.reason||''),fix];
+  const fix={action:'application-details',field:'program',label:'Change'};
+  const sel=app.content.program_selection,current=brain.programs.find(p=>p.id===app.content.primary_program_id);
+  const names=ids=>(ids||[]).map(id=>brain.programs.find(p=>p.id===id)?.name).filter(Boolean);
+  const extras=s=>{
+    const supporting=s?.supporting?.length?' Supporting: '+s.supporting.map(x=>x.name).join(', ')+'.':'';
+    const runner=s?.runner_up?' Runner-up: '+s.runner_up.name+(s.supporting?.some(x=>x.id===s.runner_up.id)?' (also supporting).':' ('+s.runner_up.reason.replace(/\.$/,'').replace(/^./,c=>c.toLowerCase())+').'):'';
+    return supporting+runner;
+  };
+  if(current&&sel?.status!=='PROPOSED'){const sup=names(app.content.secondary_program_ids);return [DONE,current.name+(sup.length?' · supporting: '+sup.join(', '):'')];}
+  if(current)return [SUGGESTED,'OA suggested '+current.name+'. '+(sel?.reason||'')+extras(sel),fix,null,{item:'program'}];
   const pick=First.chooseProgram(brain,app),name=pick&&brain.programs.find(p=>p.id===pick.id)?.name;
-  if(name)return [SUGGESTED,'OA will suggest '+name+'. '+pick.reason,fix];
+  if(name)return [SUGGESTED,'OA will suggest '+name+'. '+pick.reason+extras(pick),fix];
   return [SUGGESTED,'No program matches yet. Narrative answers will ask which program this request funds.',{...fix,label:'Choose program'}];
 }
 function amountItem(app){
-  const c=app.content,fix={action:'application-details',field:'amount',label:'Set amount'};
+  const c=app.content,fix={action:'application-details',field:'amount',label:'Change'},sel=c.amount_selection;
   const min=Number(c.award_min),max=Number(c.award_max),hasMin=c.award_min!=null&&Number.isFinite(min),hasMax=c.award_max!=null&&Number.isFinite(max)&&max>0;
-  const range=hasMin&&hasMax?' The funder lists awards of '+money(min)+' to '+money(max)+'.':hasMax?' The funder lists awards up to '+money(max)+'.':'';
-  const amount=Number(c.request_amount);
-  if(c.request_amount==null||c.request_amount===''||!Number.isFinite(amount)||amount<=0)return [SUGGESTED,'Not set. Answers that depend on the amount will flag it.'+range,fix];
+  const amount=Number(c.request_amount),set=!(c.request_amount==null||c.request_amount===''||!Number.isFinite(amount)||amount<=0);
+  const notes=(sel?.notes||[]).length?' '+sel.notes.join(' '):'';
+  if(set&&sel?.status==='PROPOSED'&&sel.amount===amount)return [SUGGESTED,'OA suggested '+money(amount)+'. '+sel.math+notes,fix,null,{item:'amount'}];
+  if(!set){
+    const rec=Amount.recommend(app);
+    if(rec.amount)return [SUGGESTED,'Not set. OA will suggest '+money(rec.amount)+' when you Draft now or generate the strategy. '+rec.math,{...fix,label:'Set amount'}];
+    return [SUGGESTED,'Not set. '+rec.math,c.funder_giving?.status==='AMBIGUOUS'?{action:'application-details',field:'funder_ein',label:'Add funder EIN'}:{...fix,label:'Set amount'}];
+  }
   if(hasMax&&amount>max)return [SUGGESTED,money(amount)+' is above the funder’s stated maximum of '+money(max)+'.',fix];
   if(hasMin&&amount<min)return [SUGGESTED,money(amount)+' is below the funder’s stated minimum of '+money(min)+'.',fix];
   return [DONE,money(amount)];
@@ -112,7 +123,7 @@ function eligibilityItem(app,brain,now){
 }
 function evaluate(app,brain,reading=null,{now=new Date()}={}){
   const items=[];
-  const add=(id,label,[status,detail,fix=null,badge])=>items.push({id,label,status,detail,fix,...(badge?{badge}:{})});
+  const add=(id,label,[status,detail,fix=null,badge,accept])=>items.push({id,label,status,detail,fix,...(badge?{badge}:{}),...(accept?{accept}:{})});
   add('questions','Questions',questionsItem(app,reading));
   add('program','Program',programItem(app,brain));
   add('amount','Request amount',amountItem(app));
