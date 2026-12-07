@@ -29,7 +29,7 @@ function strategyDispatcher(event, fetcher = fetch) {
     if (!r.ok) throw new Error("Background worker returned " + r.status);
   };
 }
-function makeHandler({ repo, ai, dispatch, applicationFetch } = {}) {
+function makeHandler({ repo, ai, dispatch, applicationFetch, givingLoader = null } = {}) {
   return async (event) => {
     if (event.httpMethod !== "POST")
       return {
@@ -61,6 +61,7 @@ function makeHandler({ repo, ai, dispatch, applicationFetch } = {}) {
       const result = await service(repositoryInstance, ai || provider(), {
         dispatch: dispatch === undefined ? strategyDispatcher(event) : dispatch,
         applicationFetch,
+        givingLoader,
       }).handle(ctx, body);
       return { statusCode: 200, headers, body: JSON.stringify(result) };
     } catch (e) {
@@ -85,6 +86,7 @@ function makeHandler({ repo, ai, dispatch, applicationFetch } = {}) {
     }
   };
 }
-exports.handler = makeHandler();
+// Production reads funder giving from ProPublica's public API (fix plan 1.3).
+exports.handler = makeHandler({ givingLoader: require("../lib/grant-factory/funder-giving").loader });
 exports.makeHandler = makeHandler;
 exports.strategyDispatcher = strategyDispatcher;

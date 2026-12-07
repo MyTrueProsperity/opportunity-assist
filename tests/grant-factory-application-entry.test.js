@@ -11,7 +11,7 @@ async function fixture(){
   const f=await createTestRepo();
   await f.pg.exec(`alter table opportunities add column deadline timestamptz, add column source_active boolean default true, add column funding_program_id uuid, add column source_cycle_id uuid, add column source_url text;
     create table pipeline_items(id uuid primary key,org_id uuid,title text,stage text,opportunity_id uuid,updated_at timestamptz default now());
-    create table funding_programs(id uuid primary key,source_name text,canonical_program_name text,source_url text,application_url text,review_status text,last_verified_at timestamptz);
+    create table funding_programs(id uuid primary key,source_name text,canonical_program_name text,source_url text,application_url text,review_status text,last_verified_at timestamptz,award_min numeric,award_max numeric);
     create table funding_cycles(id uuid primary key,program_id uuid,cycle_key text,deadline timestamptz,status text);`);
   await f.pg.query('insert into funding_programs(id,source_name,canonical_program_name,review_status) values($1,$2,$3,$4)',[PROGRAM,'Example Funder','Learning Grant','APPROVED']);
   f.add=async(stage,extra={})=>{
