@@ -545,7 +545,7 @@
         (s.tab === "truth" ? "Truth Review" : "Organization Brain") +
         '</h2></div>' +
         btn("fact", "Add fact", "", true) +
-        (s.data.role === "OWNER" ? btn("voice", "Writing voice") + btn("search-profile", "Review search profile") : "") + btn("foundation-matches", "Find matching foundations") +
+        (s.data.role === "OWNER" ? btn("voice", "Writing voice") + btn("ai-policy", "AI policy") + btn("search-profile", "Review search profile") : "") + btn("foundation-matches", "Find matching foundations") +
         '</div>' + (s.reviewDocument ? '<p>Showing facts from one document. ' + btn('go-truth', 'Show all facts') + '</p>' : '') + '<input id="gf-search" class="gf-search" aria-label="Search organization facts" placeholder="Search enrollment, John Doe, theater, board…" value="' +
         esc(s.query) +
         '">' +
@@ -669,7 +669,41 @@
 
     function guidanceTraceView(q,ans){const r=s.app.guidance_reviews?.find(r=>r.question_id===q.id);if(!r?.packet.sources.length)return '';return '<details class="gf-card"><summary>How writing research was applied · '+esc(r.current&&r.trace?.reviewed?'Reviewed':'Needs review')+'</summary><p>Internal writing review; excluded from funder exports. Selecting a guide does not prove it was applied.</p>'+r.packet.sources.map(g=>{const a=r.trace?.assessments.find(a=>a.key===g.key);return '<h4>'+esc(g.record_id+' · '+g.title)+'</h4><p>'+esc(label(g.metadata.category))+' · '+esc(g.applicability)+'</p><blockquote>'+esc(g.guidance)+'</blockquote>'+((a?.compilation_passages||[]).map(p=>'<blockquote>'+esc(p.passage)+'</blockquote><p class="gf-meta">'+esc(p.locator)+(p.truncated?' · excerpt':'')+'</p>').join(''))+'<p>'+esc(g.locator)+' · '+esc(g.note)+'</p><p>'+esc(label(a?.status||'NEEDS_INPUT'))+': '+esc(a?.reason||'Assessment needed')+'</p>'+(a?.answer_quote?'<blockquote>'+esc(a.answer_quote)+'</blockquote>':'');}).join('')+btn('guide-review','Review guide application',q.id)+'</details>';}
     function showGuideReview(id){const strategy=id==='strategy',r=strategy?s.app.strategy_guidance_review:s.app.guidance_reviews.find(r=>r.question_id===id),a=strategy?{draft_text:s.app.content.strategy?.primary_case}:s.app.answers.find(a=>a.question_id===id);if(!a?.draft_text){message('Save an answer before reviewing guidance.');return;}dialog('Review guidance for this answer','<p>Explain the substantive change, not just a citation or stylistic improvement. An applied guide needs an exact passage from the saved answer. Use Needs input when its requirements are unmet, or explain why it does not apply.</p>'+r.packet.sources.map((g,i)=>{const old=r.trace?.assessments.find(a=>a.key===g.key);return '<details class="gf-card" open><summary>'+esc(g.record_id+' · '+g.title)+'</summary><blockquote>'+esc(g.guidance)+'</blockquote>'+((old?.compilation_passages||[]).map(p=>'<blockquote>'+esc(p.passage)+'</blockquote><p>'+esc(p.locator)+'</p>').join(''))+'<p>'+esc(g.note)+'</p>'+select('g'+i+'status','Assessment',['NEEDS_INPUT','APPLIED','NOT_APPLICABLE'],old?.status||'NEEDS_INPUT')+area('g'+i+'reason','Action or applicability reason',old?.reason)+area('g'+i+'quote','Exact answer passage showing the change',old?.answer_quote)+'</details>';}).join(''),async f=>mutate(strategy?'review_strategy_guidance':'review_guidance',{question_id:strategy?undefined:id,assessments:r.packet.sources.map((g,i)=>({key:g.key,status:f.get('g'+i+'status'),reason:f.get('g'+i+'reason'),answer_quote:f.get('g'+i+'quote')}))}));}
-    function aiConditionsView(locked){const r=s.app.ai_condition_review,p=r?.conditions;return '<section class="gf-card"><h3>Application-specific AI conditions</h3><p>Check the governing funder, program, cycle and application stage before preparation or drafting. A historical policy from the research library does not establish today’s rule. Applicant drafting and reviewer confidentiality rules are separate.</p><p>'+esc(r?.review_current?'Source review is current':'Source review required before AI generation')+'</p>'+(!locked&&s.data.role==='OWNER'?btn('ai-conditions','Review governing AI conditions'):'')+(r?.generation_blocker?'<p class="gf-note">'+esc(r.generation_blocker)+'</p>':'')+(p?'<p>Checked '+esc(p.checked_date)+' · Responsible human: '+esc(p.responsible_human)+'</p><p>Preparation: '+esc(label(p.preparation))+' · Editing: '+esc(label(p.editing))+' · Substantive generation: '+esc(label(p.substantive_generation))+'</p><blockquote>'+esc(p.source_quote)+'</blockquote><p>'+esc(p.source_url)+' · '+esc(p.source_locator)+'</p><p>Disclosure: '+esc(label(p.disclosure))+' · '+esc(p.disclosure_format)+'</p><p>'+esc(p.disclosure_text)+'</p><p>Confidentiality: '+esc(p.confidentiality)+' · Prohibited data: '+esc(p.prohibited_data)+'</p><p>Reviewer conditions (separate): '+esc(p.reviewer_conditions)+'</p><p>'+esc(p.unresolved)+'</p>':'<p>No reviewed policy recorded. Unknown permission stays unknown. You can record “Not stated” after checking the complete governing source.</p>')+'</section>';}
+    // Fix plan 1.1: one checklist of what stands between this application and a
+    // draft. Each status is a word plus a symbol, so it reads without color.
+    const READY_STATUS={DONE:['✓','Done','is-done'],SUGGESTED:['●','Check','is-check'],BLOCKER:['✕','Blocked','is-blocked']};
+    function readinessFix(i){
+      const f=i.fix;if(!f)return '';
+      if(f.tab)return '<button type="button" class="btn btn-ghost btn-sm" data-apptab="'+esc(f.tab)+'">'+esc(f.label||'Open')+'</button>';
+      return '<button type="button" class="btn btn-ghost btn-sm" data-action="'+esc(f.action)+'" data-id=""'+(f.field?' data-focus="'+esc(f.field)+'"':'')+'>'+esc(f.label||'Fix')+'</button>';
+    }
+    function readinessPanel(locked){
+      const r=s.app.readiness;if(locked||!r)return '';
+      const blocked=r.items.filter(i=>i.status==='BLOCKER').length;
+      const draft=s.firstDraftProgress?'<button type="button" class="btn btn-primary" disabled>Drafting '+s.firstDraftProgress.done+' of '+s.firstDraftProgress.total+'…</button>'
+        :r.can_draft?btn('prepare-first-draft',s.app.content.first_draft?'Draft again':'Draft now','',true)
+        :'<button type="button" class="btn btn-primary" disabled aria-describedby="gf-ready-stop">Draft now</button>';
+      return '<section class="gf-card gf-readiness" aria-labelledby="gf-ready-title"><div class="gf-row"><h3 id="gf-ready-title">What’s between this application and a draft</h3>'+(r.ai_badge?'<span class="gf-ai-badge">'+esc(r.ai_badge)+'</span>':'')+'</div>'+
+        '<ul class="gf-ready-list">'+r.items.map(i=>{const [mark,word,cls]=READY_STATUS[i.status]||READY_STATUS.SUGGESTED;
+          return '<li class="gf-ready-item '+cls+'"><span class="gf-ready-status"><span aria-hidden="true">'+mark+'</span> '+word+'</span><span class="gf-ready-text"><strong>'+esc(i.label)+'</strong> '+esc(i.detail)+'</span>'+readinessFix(i)+'</li>';}).join('')+'</ul>'+
+        '<div class="gf-ready-actions">'+draft+'<p class="gf-note" id="gf-ready-stop">'+(blocked?'Draft now is stopped by '+(blocked===1?'the item':'the '+blocked+' items')+' marked Blocked.':'Items marked Check become notes on the draft. Saved answers are kept. Draft now uses your workspace’s AI allowance; final approval still needs your review of the questions, strategy and claims.')+'</p></div></section>';
+    }
+    // Notes that travel with the draft, plus the kept standard-question draft.
+    function draftNotes(){
+      const fd=s.app.content.first_draft,archive=s.app.content.standard_draft_archive;let out='';
+      if(fd?.standard_questions)out+='<div class="gf-callout"><strong>Standard questions:</strong> these answers are written to OA’s standard grant questions, not the funder’s form. Paste or upload the funder’s questions to replace them; this draft will be kept for reference. '+btn('attach-application','Paste or upload questions')+'</div>';
+      if(fd?.flags?.length)out+='<section class="gf-card gf-draft-notes"><h3>Notes on this draft</h3><ul>'+fd.flags.map(f=>'<li><strong>'+esc(f.label)+':</strong> '+esc(f.detail)+'</li>').join('')+'</ul></section>';
+      if(archive?.answers?.length)out+='<details class="gf-card"><summary>Earlier draft to OA’s standard questions (kept for reference)</summary>'+archive.answers.map(a=>'<h4>'+esc(a.question)+'</h4><p>'+esc(a.draft_text)+'</p>').join('')+'</details>';
+      return out;
+    }
+    const SCAN_KINDS={PROHIBITION:'Prohibition',DISCLOSURE:'Disclosure rule',MENTION:'Mention',FUNDER_SIDE:'Funder’s own use (not a rule for you)'};
+    function aiScanView(p){
+      const scan=p.scan||{};const n=scan.sources?.length||0;
+      return '<p>Checked '+esc(p.checked_date)+' · Responsible: '+esc(p.responsible_human)+' · '+n+' funder source'+(n===1?'':'s')+(scan.complete===false&&n?' (first '+Number(scan.scanned_characters||0).toLocaleString('en-US')+' of '+Number(scan.total_characters||0).toLocaleString('en-US')+' characters)':'')+'</p>'+
+        (scan.matches?.length?'<p>What OA found:</p><ul>'+scan.matches.map(m=>'<li><strong>'+esc(SCAN_KINDS[m.kind]||m.kind)+':</strong> “'+esc(m.quote)+'” <span class="gf-note">'+esc([m.title,m.locator].filter(Boolean).join(', '))+'</span></li>').join('')+'</ul>':'<p>'+(n?'No AI language found in the funder sources.':'No funder source captured yet. OA checks again when one is added.')+'</p>')+
+        (p.source_urls?.length?'<p class="gf-note">Funder pages on file: '+p.source_urls.map(esc).join(' · ')+'</p>':'');
+    }
+    function aiConditionsView(locked){const r=s.app.ai_condition_review,p=r?.conditions,auto=!!p?.automatic;return '<section class="gf-card"><h3>Application-specific AI conditions</h3>'+(r?.badge?'<p class="gf-ai-badge">'+esc(r.badge)+'</p>':'')+(auto?'<p>OA checks this funder’s captured sources for AI rules and records what it finds under your organization’s AI policy. Only a funder prohibition stops AI drafting. Edit the conditions yourself only if OA misread the source or you have the funder’s rules from somewhere else.</p>':'<p>Check the governing funder, program, cycle and application stage before preparation or drafting. A historical policy from the research library does not establish today’s rule. Applicant drafting and reviewer confidentiality rules are separate.</p><p>'+esc(r?.review_current?'Source review is current':'Source review required before AI generation')+'</p>')+(!locked&&s.data.role==='OWNER'?btn('ai-conditions',auto?'Edit conditions yourself':'Review governing AI conditions'):'')+(r?.generation_blocker?'<p class="gf-note">'+esc(r.generation_blocker)+'</p>':'')+(auto?aiScanView(p):p?'<p>Checked '+esc(p.checked_date)+' · Responsible human: '+esc(p.responsible_human)+'</p><p>Preparation: '+esc(label(p.preparation))+' · Editing: '+esc(label(p.editing))+' · Substantive generation: '+esc(label(p.substantive_generation))+'</p><blockquote>'+esc(p.source_quote)+'</blockquote><p>'+esc(p.source_url)+' · '+esc(p.source_locator)+'</p><p>Disclosure: '+esc(label(p.disclosure))+' · '+esc(p.disclosure_format)+'</p><p>'+esc(p.disclosure_text)+'</p><p>Confidentiality: '+esc(p.confidentiality)+' · Prohibited data: '+esc(p.prohibited_data)+'</p><p>Reviewer conditions (separate): '+esc(p.reviewer_conditions)+'</p><p>'+esc(p.unresolved)+'</p>':'<p>No reviewed policy recorded. Unknown permission stays unknown. You can record “Not stated” after checking the complete governing source.</p>')+'</section>';}
     function showAIConditions(){const r=s.app.content.ai_conditions||{},permissions=['UNKNOWN','ALLOWED','PROHIBITED','NOT_STATED'];const fields=['source_url','source_locator','policy_date','checked_date','responsible_human'];dialog('Governing AI conditions','<p>Scope: '+esc(s.app.content.funder_name)+' / '+esc(s.app.content.grant_program_name)+' / '+esc(s.app.content.application_cycle)+' / '+esc(s.app.content.revision_workflow?.stage||'FULL_APPLICATION')+'</p>'+select('source_document_id','Governing source document',docs(),r.source_document_id)+fields.map(k=>field(k,k==='source_url'?'Source URL (optional for an uploaded original)':label(k),r[k],k.endsWith('date')?'date':'text')).join('')+area('source_quote','Exact governing source quote',r.source_quote)+['preparation','editing','substantive_generation'].map(k=>select(k,label(k),permissions,r[k]||'UNKNOWN')).join('')+select('disclosure','Disclosure requirement',['UNKNOWN','REQUIRED','NOT_REQUIRED','NOT_STATED'],r.disclosure||'UNKNOWN')+select('disclosure_question_id','Application field containing the disclosure',[['','No answer field'],...s.app.questions.map(q=>[q.id,q.question_text])],r.disclosure_question_id)+select('disclosure_document_id','Reviewed disclosure attachment',docs(),r.disclosure_document_id)+['disclosure_format','disclosure_text','confidentiality','prohibited_data','reviewer_conditions','unresolved','review_note'].map(k=>area(k,label(k),r[k])).join('')+check('reviewed','I checked these conditions against the complete governing source'),async f=>mutate('save_ai_conditions',{conditions:Object.fromEntries(['source_document_id',...fields,'source_quote','preparation','editing','substantive_generation','disclosure','disclosure_question_id','disclosure_document_id','disclosure_format','disclosure_text','confidentiality','prohibited_data','reviewer_conditions','unresolved','review_note'].map(k=>[k,f.get(k)]).concat([['reviewed',f.has('reviewed')]]))}));}
     function reviewerView(locked){const w=s.app.content.revision_workflow;return '<section class="gf-card"><h3>Reviewer responses & application stage</h3><p>Keep exact comments, the actual criterion, needed evidence/decision and a substantive revision together. Funders’ decisions and stated reasons remain separate from internal interpretations; an internal score is not an award.</p>'+(!locked?btn('reviewer-register','Edit stage & reviewer responses'):'')+(w?'<p>Stage: '+esc(label(w.stage))+' · '+esc(w.stage_requirements)+'</p><p>Invitation: '+esc(label(w.invitation_status))+' · Contact restrictions: '+esc(w.contact_restrictions)+'</p>'+w.comments.map(r=>'<details class="gf-card"><summary>'+esc(r.criterion)+' · '+esc(label(r.issue_type))+' · '+esc(label(r.status))+'</summary><blockquote>'+esc(r.comment)+'</blockquote><p>'+esc(r.private_input?'Confidential: excluded from AI inputs and funder exports':'Source-traced reviewer comment')+'</p><p>Owner: '+esc(r.owner)+' · Needed: '+esc(r.needed_decision)+'</p><p>Response: '+esc(r.response)+'</p><blockquote>'+esc(r.revision_quote)+'</blockquote><p>'+esc(r.resolution_reason)+'</p></details>').join('')+'<p>Official decision: '+esc(w.decision_quote||'Not supplied')+'</p><p>Internal interpretation: '+esc(w.internal_interpretation||'None')+'</p>':'<p>No reviewer comments saved. Begin with the actual inquiry, full-application or resubmission requirements.</p>')+(s.app.reviewer_issues||[]).map(r=>'<p class="gf-note">'+esc(r.message)+'</p>').join('')+'</section>';}
     function showReviewerRegister(){const w=s.app.content.revision_workflow||{stage:'FULL_APPLICATION',comments:[]},rows=[...w.comments,{}],top=['source_locator','invitation','contact_restrictions','stage_requirements','decision_locator','decision_quote','internal_interpretation'];const cols=['comment','source_locator','criterion','owner','needed_decision','response','revised_locator','revision_quote','resolution_reason'];dialog('Stage & reviewer-response register','<p>Leave the new comment blank to skip it. Resolving a comment requires an exact revision location and a substantive response. Confidential comments are kept internal. Actual invitation and contact rules control this stage.</p>'+select('stage','Application stage',['INQUIRY','FULL_APPLICATION','RESUBMISSION'],w.stage)+select('source_document_id','Stage / decision source',docs(),w.source_document_id)+area('source_quote','Exact stage requirements quote',w.source_quote)+select('invitation_status','Source-stated invitation position',['UNKNOWN','NOT_STATED','OPEN','INVITED','PROHIBITED'],w.invitation_status||'UNKNOWN')+top.map(k=>area(k,label(k),w[k])).join('')+rows.map((r,i)=>'<details class="gf-card" open><summary>'+esc(r.criterion||'Add a reviewer comment')+'</summary>'+select('r'+i+'source_document_id','Comment source',docs(),r.source_document_id)+select('r'+i+'issue_type','Issue type',['CLARITY','EVIDENCE','DESIGN','CAPACITY','BUDGET','FIT','COMPLIANCE'],r.issue_type||'EVIDENCE')+select('r'+i+'status','Resolution state',['OPEN','RESOLVED'],r.status||'OPEN')+cols.map(k=>area('r'+i+k,label(k),r[k])).join('')+select('r'+i+'question_id','Revised answer',[['','Use a revised document instead'],...s.app.questions.map(q=>[q.id,q.question_text])],r.question_id)+select('r'+i+'document_id','Revised document',docs(),r.document_id)+'</details>').join(''),async f=>mutate('save_reviewer_register',{workflow:Object.fromEntries(['stage','source_document_id','source_quote','invitation_status',...top].map(k=>[k,f.get(k)]).concat([['comments',rows.map((r,i)=>Object.fromEntries([['id',r.id],...['source_document_id','issue_type','status','question_id','document_id',...cols].map(k=>[k,f.get('r'+i+k)])])).filter(r=>r.comment?.trim())]]))}));}
@@ -965,7 +999,7 @@
         btn("export-docx", "Export DOCX") +
         btn("export-zip", "Funder package") +
         (s.data.role==="OWNER"?btn("export-internal_zip", "Internal review package") + btn("export-json", "Internal evidence JSON"):"") +
-        '</div></div>' + (!locked ? '<div class="gf-callout"><strong>Prepare the application: </strong>Import the complete questions, then let OA propose the best supported program and prepare the answers together. '+(s.app.ai_condition_review?.can_generate?btn('prepare-first-draft',s.firstDraftProgress?'Preparing '+s.firstDraftProgress.done+' / '+s.firstDraftProgress.total:'Prepare first draft','',true):btn('ai-conditions','Review AI conditions before drafting'))+'<p class="gf-note">Uses your workspace’s AI allowance. Saved answers are preserved. OA fills supported fields and drafts narratives; signatures, commitments and unsupported details stay in Needs My Input. Review the original questions, proposed strategy and claims before approval.</p></div>' : '') + (a.program_selection?.status==='PROPOSED'?'<div class="gf-card"><strong>Proposed program: '+esc(s.data.brain.programs.find(p=>p.id===a.primary_program_id)?.name||'Review program selection')+'</strong><p>'+esc(a.program_selection.reason)+'</p><p class="gf-note">Review this choice in Strategy &amp; eligibility before approval.</p></div>':'') + applicationImportView(locked) + '<div class="gf-tabs">' +
+        '</div></div>' + readinessPanel(locked) + applicationImportView(locked) + '<div class="gf-tabs">' +
         [
           ["questions", "Questions & drafts"],
           ["requirements", "Source checklist"],
@@ -998,7 +1032,7 @@
       else if(s.appTab==="ai-conditions")box.innerHTML=aiConditionsView(locked);
       else if(s.appTab==="reviewers")box.innerHTML=reviewerView(locked);
       else if (s.appTab === "questions") {
-        box.innerHTML =
+        box.innerHTML = draftNotes() +
           '<div class="gf-card"><div class="gf-row"><h3>Application source</h3><div>' +
           (a.source_document_id?btn("document", "View original & extraction", a.source_document_id):"") + (!locked?btn("attach-application","Add complete application source"):"") +
           (s.app.writing_brief?.grant.sources||[]).filter(d=>d.id!==a.source_document_id).map(d=>btn("document", "Read "+d.title,d.id)).join(" ") +
@@ -1480,6 +1514,26 @@
           checkStrategy();
         } else if (action === "new") startApplication();
         else if (action === "standalone-new") standaloneApplication();
+        else if (action === "ai-policy") {
+          const p = s.data.brain.ai_policy || {};
+          dialog(
+            "Organization AI policy",
+            "<p>Set this once. OA applies it to every application and records each funder’s AI rules automatically.</p>" +
+              select("stance", "How AI may be used on applications", [
+                ["ALLOWED_UNLESS_PROHIBITED", "For preparation, editing and drafting, unless the funder prohibits it"],
+                ["REQUIRE_SOURCE_REVIEW", "Only after a person reviews each funder’s AI rules"],
+              ], p.stance || "ALLOWED_UNLESS_PROHIBITED") +
+              field("responsible_human", "Person responsible for AI use on applications", p.responsible_human || "") +
+              "<p class=\"gf-note\">OA always follows a funder’s disclosure rule and never drafts with AI when a funder prohibits it.</p>",
+            async (f) => {
+              await mutate("save_ai_policy", {
+                brain_revision: s.data.brain.revision,
+                policy: { stance: f.get("stance"), responsible_human: f.get("responsible_human") },
+              });
+              message("AI policy saved. It applies to every application.");
+            },
+          );
+        }
         else if (action === "voice")
           dialog(
             "Organization writing voice",
@@ -2049,7 +2103,9 @@
         else if (action === "strategy") {
           const r = await api("strategy", { application_id: s.app.id, revision: s.app.revision });
           s.strategyJob = r.job;
-          render();
+          // OA may have suggested the program and recorded the funder's AI rules.
+          if (r.app) await refresh();
+          else render();
           if (["QUEUED", "RUNNING"].includes(r.job?.status)) {
             message(r.created ? "Strategy generation started. This usually takes a minute or two." : "Strategy generation is already running for this application.");
             watchStrategy();
@@ -2243,6 +2299,8 @@
       } finally {
         s.busy = false;
         if (button?.isConnected) button.disabled = false;
+        const focus=button?.dataset?.focus;
+        if(focus)document.querySelector('#gf-dialog [name="'+focus+'"]')?.focus();
       }
     }
     function startApplication() {
@@ -2326,7 +2384,6 @@
       try {
       const preparationWarnings=[];
       if(Object.keys(s.unsaved).some(id=>s.unsaved[id]!==s.app.answers.find(a=>a.question_id===id)?.draft_text))throw Error('Save your edited answers before preparing the rest of the draft.');
-      if(s.app.content.reconciliation_preview)throw Error('Review the pending source repair preview before preparing further answers.');
       s.app=await api('prepare_first_draft',{application_id:s.app.id,revision:s.app.revision,source_warning:preparationWarnings.join(' ')});
       if(!s.app.content.funder_history){
         message('Looking for the funder’s past awards and grantees…');

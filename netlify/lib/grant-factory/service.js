@@ -15,6 +15,7 @@ const First = require("./first-draft");
 const Guidance = require("./writing-guidance");
 const History = require("./funder-history");
 const Conditions=require("./ai-conditions"),Feedback=require("./reviewer-register");
+const Readiness=require("./readiness"),Standard=require("./standard-questions");
 const Requirements=require("./requirements"), Project=require("./project-model"), Proposal=require("./proposal-review"), Attachment=require("./attachment-review"), Eligibility=require("./eligibility");
 const { researchRules } = R;
 const { exportPackage } = require("./export");
@@ -247,6 +248,7 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
         }
         if(candidate.content.source_document_id&&candidate.content.source_document_id!==source.id)candidate.content.original_source_document_ids=[...new Set([...(candidate.content.original_source_document_ids||[]),candidate.content.source_document_id])];
         candidate.content.source_document_id=source.id;
+        Standard.release(candidate);
         if(!candidate.questions.length&&!candidate.answers.length)prepareParsed(candidate,parsed,brain);
         else candidate.content.reconciliation_preview=Requirements.preview(candidate,parsed,await G.load(repo,ctx,brain,candidate),brain);
         candidate.content.parser_reviewed=false;candidate.content.requirements_review=null;
@@ -294,14 +296,14 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
             warnings: [],
           };
         else if (!result){
-          Conditions.gate(app,brain,reading);generatedByAI=true;
+          Conditions.gate(app,brain,reading);Conditions.record(app,brain,reading);generatedByAI=true;
           result = await call(ctx, "write", {
             question: q,
             evidence,
             claim_rules: researchRules(brain, evidence),
             methodology_rules: METHODOLOGY.rules,
             writing_guidance: writingGuidance,
-            ai_conditions:Conditions.context(app,brain),
+            ai_conditions:Conditions.context(app,brain,reading),
             revision_workflow:Feedback.context(app,brain),
             organization_framework: strategyFramework(brain.framework,[app.content.primary_program_id,...(app.content.secondary_program_ids||[])]),
             strategy: app.content.strategy,
@@ -390,7 +392,7 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
       funder_reading: reading,
       writing_voice: brain.voice,
       writing_guidance: await Guidance.load(repo,ctx,brain,app,reading),
-      ai_conditions:Conditions.context(app,brain),
+      ai_conditions:Conditions.context(app,brain,reading),
       revision_workflow:Feedback.context(app,brain),
       funder_history: History.context(app.content.funder_history),
       project_model: Project.context(app.content.project_model,brain),
@@ -569,7 +571,7 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
     const selected = {evidence,purpose:W.kind(q),selection:evidence.map(f=>({id:f.id,scope:!f.program_id?"ORGANIZATION":programs.has(f.program_id)?"SELECTED_PROGRAM":"RELATED_PROGRAM_HISTORY"}))};
     const questionPlan = W.plan(q,selected,app);
     const writingGuidance=await Guidance.load(repo,ctx,brain,app,reading,q);
-    Conditions.gate(app,brain,reading,"AUDIT");
+    Conditions.gate(app,brain,reading,"AUDIT");Conditions.record(app,brain,reading);
     const result = await call(ctx, "audit", {
       question: q,
       answer: a.draft_text,
@@ -577,7 +579,7 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
       claim_rules: researchRules(brain, evidence),
       methodology_rules: METHODOLOGY.rules,
       writing_guidance: writingGuidance,
-      ai_conditions:Conditions.context(app,brain),
+      ai_conditions:Conditions.context(app,brain,reading),
       revision_workflow:Feedback.context(app,brain),
       commitment_review: a.commitment_review || null,
       funder_reading: G.forQuestion(reading,q),
@@ -724,6 +726,24 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
           p_expected: body.brain_revision,
           p_voice: C.str(body.voice, 3000),
         });
+        return { saved: true };
+      }
+      if (action === "save_ai_policy") {
+        owner(ctx);
+        const policy = Conditions.normalizePolicy(body.policy);
+        try {
+          await repo.db.rpc("gf_set_ai_policy", {
+            p_org: ctx.org_id,
+            p_actor: ctx.user_id,
+            p_expected: body.brain_revision,
+            p_policy: { ...policy, updated_by: ctx.user_id, updated_at: C.now() },
+          });
+        } catch (e) {
+          if (/Revision conflict/.test(e.message)) C.fail("Organization settings changed. Refresh before saving.", 409);
+          if (/PGRST202|Could not find the function|does not exist/.test(String(e.code) + e.message))
+            C.fail("Saving an AI policy is waiting on a database update. Until then OA uses the built-in policy.", 503);
+          throw e;
+        }
         return { saved: true };
       }
       if (action === "save_fact") {
@@ -1062,7 +1082,7 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
         let reading;
         try {reading = await G.load(repo,ctx,brain,app);} catch(e) {reading=G.read([],app);reading.warnings.push(e.message);}
         return {
-          app: {...Feedback.visible(app,brain,ctx.role), content:{...Feedback.visible(app,brain,ctx.role).content,eligibility:C.eligibility(app.content.eligibility,C.authorizedFacts(brain,app.id)).map(r=>Eligibility.effective(r,brain,app.id))},writing_brief: W.brief(brain,app,reading),requirements_checklist:{...Requirements.diagnostics(reading),review_current:Requirements.issues(app,brain).length===0,entries:Requirements.entries(app,brain)},project_validation:{...Project.validate(app.content.project_model,app.content),...(ctx.role!=='OWNER'&&Project.hasRestrictedSources(app.content.project_model,brain)?{totals:null,restricted:true}:{})},proposal_analysis:Proposal.analyze(app,brain),ai_condition_review:Conditions.context(app,brain,reading),guidance_reviews:app.answers.map(a=>{const q=app.questions.find(q=>q.id===a.question_id),packet=Guidance.guidance(brain,app,reading,q);return {question_id:a.question_id,packet,trace:a.guidance_trace,current:Guidance.current(a.guidance_trace,packet,app,brain,q,a.draft_text)};}),reviewer_issues:Feedback.issues(app,brain),strategy_guidance_review:{packet:Guidance.guidance(brain,app,reading),trace:app.content.strategy_guidance_trace,current:Guidance.current(app.content.strategy_guidance_trace,Guidance.guidance(brain,app,reading),app,brain,null,Guidance.strategyText(app.content.strategy))}},
+          app: {...Feedback.visible(app,brain,ctx.role), content:{...Feedback.visible(app,brain,ctx.role).content,eligibility:C.eligibility(app.content.eligibility,C.authorizedFacts(brain,app.id)).map(r=>Eligibility.effective(r,brain,app.id))},writing_brief: W.brief(brain,app,reading),requirements_checklist:{...Requirements.diagnostics(reading),review_current:Requirements.issues(app,brain).length===0,entries:Requirements.entries(app,brain)},project_validation:{...Project.validate(app.content.project_model,app.content),...(ctx.role!=='OWNER'&&Project.hasRestrictedSources(app.content.project_model,brain)?{totals:null,restricted:true}:{})},proposal_analysis:Proposal.analyze(app,brain),ai_condition_review:Conditions.context(app,brain,reading),readiness:Readiness.evaluate(app,brain,reading),guidance_reviews:app.answers.map(a=>{const q=app.questions.find(q=>q.id===a.question_id),packet=Guidance.guidance(brain,app,reading,q);return {question_id:a.question_id,packet,trace:a.guidance_trace,current:Guidance.current(a.guidance_trace,packet,app,brain,q,a.draft_text)};}),reviewer_issues:Feedback.issues(app,brain),strategy_guidance_review:{packet:Guidance.guidance(brain,app,reading),trace:app.content.strategy_guidance_trace,current:Guidance.current(app.content.strategy_guidance_trace,Guidance.guidance(brain,app,reading),app,brain,null,Guidance.strategyText(app.content.strategy))}},
           brain: repo.publicBrain(brain, ctx, app.id, app),
           snapshots: await repo.db.select("gf_snapshots", {
             org_id: "eq." + ctx.org_id,
@@ -1127,12 +1147,30 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
         checkRevision(body, app);
         if (["SUBMITTED", "ARCHIVED"].includes(app.content.status))
           C.fail("Submitted applications are immutable. Create a new application for a new cycle.", 409);
-        if (!app.content.primary_program_id)
-          C.fail("Choose a primary program first.");
+        // OA proposes the program rather than stopping (fix plan 1.1/1.3); the
+        // choice is labeled as a suggestion for review.
+        let prepared = false;
+        if (!app.content.primary_program_id) {
+          const pick = First.chooseProgram(brain, app);
+          if (!pick)
+            C.fail("OA could not match a program to this funder, and none of your programs has approved facts yet. Choose a program under Edit details & strategy.");
+          app.content.primary_program_id = pick.id;
+          app.content.program_selection = { status: "PROPOSED", reason: pick.reason, prepared_at: C.now(), requires_review: true };
+          prepared = true;
+        }
+        // Keep the AI conditions that will govern this strategy on the application.
+        const reading = await G.load(repo, ctx, brain, app);
+        Conditions.gate(app, brain, reading);
+        if (Conditions.record(app, brain, reading)) prepared = true;
+        if (prepared) {
+          if (app.content.strategy) app.content.strategy.approved = false;
+          invalidate(app);
+          await repo.save(ctx, app, brain, "STRATEGY_PREPARED");
+        }
         const queued = await repo.strategyJobs.enqueue(ctx, app.id, strategyInputHash(app, brain), app.revision, brain.revision);
         if (queued.created) await startJob(ctx, queued.job);
         const job = queued.created ? (await repo.strategyJobs.status(ctx, app.id)) || queued.job : queued.job;
-        return { job: publicJob(job), created: queued.created };
+        return { job: publicJob(job), created: queued.created, ...(prepared ? { app: Feedback.visible(app, brain, ctx.role) } : {}) };
       }
       if(action==='first_draft_status')return {app:Feedback.visible(app,brain,ctx.role),pending:First.pending(app,brain).map(q=>q.id)};
       checkRevision(body, app);
@@ -1220,16 +1258,23 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
         }
         app.content.source_document_id=source.id;
         const parsed=P.basic(source.blocks.map(b=>({...b,source_document_id:source.id})));
+        Standard.release(app);
         if(!app.questions.length&&!app.answers.length)prepareParsed(app,parsed,brain);
         else app.content.reconciliation_preview=Requirements.preview(app,parsed,await G.load(repo,ctx,brain,app),brain);
         app.content.parser_reviewed=false;app.content.requirements_review=null;
         app.content.application_import={...app.content.application_import,status:'USER_PROVIDED_APPLICATION',review_required:true};
       }else if(action==='prepare_first_draft'){
-        if(!app.questions.length)C.fail('Import or upload the full application questions first.');
+        // Draft now (fix plan 1.1). Only true blockers stop it; everything else
+        // becomes a note on the draft. Missing questions fall back to OA's
+        // standard questions; a long source is flagged, not refused.
         const reading=await G.load(repo,ctx,brain,app);
-        if(!reading.complete)C.fail('The complete application source is unavailable or too large. Review the remaining source text before drafting.',413);
+        const before=Readiness.evaluate(app,brain,reading);
+        if(!before.can_draft)C.fail('Draft now is stopped: '+before.blockers.map(b=>b.label+': '+b.detail).join(' '),409);
+        Standard.apply(app);
         if(body.source_warning)app.content.warnings=[...new Set([...(app.content.warnings||[]),C.str(body.source_warning,1000)])];
+        Conditions.record(app,brain,reading);
         First.prepare(brain,app,reading);
+        app.content.first_draft={...app.content.first_draft,flags:Readiness.flags(Readiness.evaluate(app,brain,reading)),standard_questions:Standard.only(app)};
       }else if(action==='first_draft_question'){
         if(!app.content.first_draft)C.fail('Start Prepare first draft first.');
         const q=app.questions.find(q=>q.id===body.question_id);if(!q)C.fail('Question not found',404);
@@ -1252,7 +1297,7 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
         if(!reading.complete)C.fail('The source packet is unreadable or truncated. Supply the missing material before proposing repairs. Existing answers are unchanged.',413);
         const blocks=reading.blocks.map(b=>({...b,source_document_id:b.document_id,locator:b.document_id===app.content.source_document_id?b.locator:b.title+' / '+b.locator}));
         let parsed=P.basic(blocks);
-        if(action==='parse'){Conditions.gate(app,brain,reading,'PREPARATION');}if(action==='parse')parsed=P.normalize(await call(ctx,'parse',{blocks,source_warnings:reading.warnings}),blocks);
+        if(action==='parse'){Conditions.gate(app,brain,reading,'PREPARATION');Conditions.record(app,brain,reading);}if(action==='parse')parsed=P.normalize(await call(ctx,'parse',{blocks,source_warnings:reading.warnings}),blocks);
         app.content.reconciliation_preview=Requirements.preview(app,parsed,reading,brain);
       }else if(action==='apply_reconciliation'){
         const reading=await G.load(repo,ctx,brain,app);
@@ -1277,6 +1322,7 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
       } else if (action === "save_application") {
         const previousSources=C.hash([app.content.source_document_id,app.content.additional_source_document_ids||[]]);
         const previousStrategyInputs=strategyInputHash(app,brain);
+        const previousProgram=app.content.primary_program_id||null;
         const keys = [
           "funder_name",
           "grant_program_name",
@@ -1324,6 +1370,11 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
           app.content.strategy.approved = true;
           app.content.strategy.reviewed_by = ctx.user_id;
         }
+        // An OA-suggested program becomes the person's choice when they pick a
+        // different program or approve the strategy built on the suggestion.
+        const proposed = app.content.program_selection?.status === "PROPOSED";
+        if (proposed && (body.application.strategy_approved || ("primary_program_id" in body.application && body.application.primary_program_id !== previousProgram)))
+          app.content.program_selection = { ...app.content.program_selection, status: "CONFIRMED", confirmed_by: ctx.user_id, confirmed_at: C.now() };
         invalidateAnswers(app);
       } else if (action === "save_questions") {
         if (!Array.isArray(body.questions) || body.questions.length > 150)

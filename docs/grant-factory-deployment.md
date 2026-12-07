@@ -32,6 +32,9 @@ Apply these additive files to the existing Supabase project in order:
 7. `supabase/grant-factory/20260926004842_strategy_jobs.sql`
 8. `supabase/grant-factory/20260927000001_strategy_rejections.sql`
 9. `supabase/grant-factory/20260927000002_strategy_retry_rejections.sql`
+10. `supabase/grant-factory/20261207000001_workspace_ai_policy.sql`
+
+The tenth migration adds a nullable `ai_policy` column to `gf_workspaces` and the owner-only `gf_set_ai_policy` function. A NULL policy means the built-in default: AI may be used for preparation, editing and drafting unless the funder prohibits it, and OA records each application's funder AI rules automatically from the captured sources. The code works before this migration is applied (it uses the built-in default); only saving a different organization policy needs it.
 
 The eighth migration keeps the strategy output that validation rejected on the FAILED job (never on the application) and adds the server-only `gf_strategy_job_rejection` lookup behind the `strategy_rejection` action. An application keeps at most one rejected output: finishing a later job removes the text from earlier jobs. It is additive and safe to apply before the matching function code.
 

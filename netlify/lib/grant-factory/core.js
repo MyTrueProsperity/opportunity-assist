@@ -465,6 +465,7 @@ function qa(app, brain) {
   issues.push(...require('./proposal-review').issues(app,brain));
   issues.push(...require('./attachment-review').issues(app,brain));
   issues.push(...require('./ai-conditions').issues(app,brain));
+  issues.push(...require('./standard-questions').issues(app));
   issues.push(...require('./writing-guidance').issues(app,brain));
   issues.push(...require('./reviewer-register').issues(app,brain));
   for (const q of app.questions) {

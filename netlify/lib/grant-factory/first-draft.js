@@ -45,8 +45,16 @@ function chooseProgram(brain,app){
   const ranked=live.map(p=>{const words=[...new Set((p.name+' '+(p.description||'')).toLowerCase().match(/[a-z]{5,}/g)||[])].filter(w=>!generic.has(w));const hits=words.filter(w=>new RegExp('\\b'+w+'\\b').test(text));return {p,hits};}).sort((a,b)=>b.hits.length-a.hits.length);
   if(ranked[0]?.hits.length>=2)return {id:ranked[0].p.id,reason:'Program description matches '+ranked[0].hits.slice(0,5).join(', ')+'. This is a proposed fit; confirm the funded scope.'};
   if(live.length===1)return {id:live[0].id,reason:'The organization has one available program. Review this proposed selection.'};
+  // No wording match: prefer the program with the most approved results, then
+  // the most approved facts. Programs without approved facts are not guessed.
+  const facts=C.authorizedFacts(brain,app.id).filter(f=>!f.research&&f.program_id&&(!f.org_id||f.org_id===app.org_id));
+  const scored=live.map(p=>{const own=facts.filter(f=>f.program_id===p.id);return {p,results:own.filter(isResult).length,facts:own.length};}).sort((a,b)=>b.results-a.results||b.facts-a.facts);
+  if(scored[0]?.facts)return {id:scored[0].p.id,reason:'No program matched the funder’s wording. Suggested because it has the most approved '+(scored[0].results?'results ('+scored[0].results+')':'facts ('+scored[0].facts+')')+'. Review this choice.'};
   return null;
 }
+// An approved fact that reports something that already happened (not a plan or projection).
+const RESULT_WORDS=/outcome|result|impact|alumni|graduat|complet|served|participants?|achiev|placement|employ|retention|enrolled|earned|increase|improv|cohort/i;
+function isResult(f){return f.verification_status!=='PROJECTED'&&f.temporal_context!=='PLANNED'&&RESULT_WORDS.test([f.category,f.fact_key,f.display_name].filter(Boolean).join(' '));}
 function prepare(brain,app,reading){
   const selected=chooseProgram(brain,app);
   if(selected&&!app.answers.some(a=>a.draft_text?.trim()&&app.questions.find(q=>q.id===a.question_id)?.question_type==='NARRATIVE')){app.content.primary_program_id=selected.id;app.content.program_selection={status:'PROPOSED',reason:selected.reason,prepared_at:C.now(),requires_review:true};}
@@ -76,4 +84,4 @@ function needsInput(q,app){
   if(['CERTIFICATION','SIGNATURE'].includes(q.question_type)||forbidden.test(q.question_text))return 'A person must provide or authorize this commitment, signature, financial detail or protected identifier: '+q.question_text;
   return 'Provide the exact value or decision required for: '+q.question_text;
 }
-module.exports={direct,prepare,pending,signature,needsInput,forbidden,chooseProgram,requiresDecision};
+module.exports={direct,prepare,pending,signature,needsInput,forbidden,chooseProgram,requiresDecision,isResult,fields,key};

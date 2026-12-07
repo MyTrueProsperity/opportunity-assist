@@ -1,0 +1,127 @@
+"use strict";
+// What stands between an application and a reviewable first draft
+// (fix plan 1.1: "OA decides, Bill reviews").
+//
+// Every check is one of three states:
+//   DONE       nothing to do
+//   SUGGESTED  OA filled a gap or found something worth a glance; drafting
+//              goes ahead and the item becomes a note on the draft
+//   BLOCKER    a true stopper: the funder prohibits AI, the applicant is
+//              clearly ineligible, or the deadline has passed (plus the
+//              organization's own strict AI policy, when chosen)
+//
+// This model only decides whether a first draft may be written. Final approval
+// and export keep every existing check in core.qa.
+const C=require('./core'),Conditions=require('./ai-conditions'),First=require('./first-draft'),
+  Eligibility=require('./eligibility'),Standard=require('./standard-questions');
+const VERSION='GRANT_READINESS_2026-12-07';
+const DONE='DONE',SUGGESTED='SUGGESTED',BLOCKER='BLOCKER';
+const DAY=86400000;
+const PORTAL_LABELS=['Legal name','Website','Email','Phone','Address'];
+function money(n){return '$'+Number(n).toLocaleString('en-US',{maximumFractionDigits:0});}
+function day(d){return d.toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric',timeZone:'UTC'});}
+// A deadline counts only when it names a year; "April 1" alone is not a date.
+function deadlineDate(raw){
+  const text=String(raw||'').trim();if(!text||!/\b(?:19|20)\d{2}\b/.test(text))return null;
+  const d=/^\d{4}-\d{2}-\d{2}$/.test(text)?new Date(text+'T23:59:59Z'):new Date(text);
+  return Number.isFinite(+d)?d:null;
+}
+function questionsItem(app,reading){
+  const n=app.questions.length,paste={action:'attach-application',label:'Paste or upload questions'};
+  if(!n)return [SUGGESTED,'No funder questions yet. Draft now writes to OA’s '+Standard.SET.length+' standard grant questions; paste or upload the funder’s questions to replace them.',paste];
+  if(Standard.only(app))return [SUGGESTED,'Drafting to OA’s '+n+' standard questions. Paste or upload the funder’s questions when you have them.',paste];
+  const loaded=n+' question'+(n===1?'':'s')+' loaded';
+  if(reading&&reading.sources?.length&&!reading.complete)return [SUGGESTED,loaded+'. The funder source is longer than OA reads at once; check the original for anything missed.',{tab:'questions',label:'Open questions'}];
+  if(app.content.reconciliation_preview)return [SUGGESTED,loaded+'. Source repairs are waiting for your review; drafting uses the current questions.',{action:'reconciliation',label:'Review repairs'}];
+  if(!app.content.parser_reviewed)return [SUGGESTED,loaded+'. Glance at them against the funder’s form before you submit.',{tab:'questions',label:'Open questions'}];
+  return [DONE,loaded+' and checked.'];
+}
+function programItem(app,brain){
+  const fix={action:'application-details',field:'program',label:'Change program'};
+  const current=brain.programs.find(p=>p.id===app.content.primary_program_id);
+  if(current&&app.content.program_selection?.status!=='PROPOSED')return [DONE,current.name];
+  if(current)return [SUGGESTED,'OA suggested '+current.name+'. '+(app.content.program_selection?.reason||''),fix];
+  const pick=First.chooseProgram(brain,app),name=pick&&brain.programs.find(p=>p.id===pick.id)?.name;
+  if(name)return [SUGGESTED,'OA will suggest '+name+'. '+pick.reason,fix];
+  return [SUGGESTED,'No program matches yet. Narrative answers will ask which program this request funds.',{...fix,label:'Choose program'}];
+}
+function amountItem(app){
+  const c=app.content,fix={action:'application-details',field:'amount',label:'Set amount'};
+  const min=Number(c.award_min),max=Number(c.award_max),hasMin=c.award_min!=null&&Number.isFinite(min),hasMax=c.award_max!=null&&Number.isFinite(max)&&max>0;
+  const range=hasMin&&hasMax?' The funder lists awards of '+money(min)+' to '+money(max)+'.':hasMax?' The funder lists awards up to '+money(max)+'.':'';
+  const amount=Number(c.request_amount);
+  if(c.request_amount==null||c.request_amount===''||!Number.isFinite(amount)||amount<=0)return [SUGGESTED,'Not set. Answers that depend on the amount will flag it.'+range,fix];
+  if(hasMax&&amount>max)return [SUGGESTED,money(amount)+' is above the funder’s stated maximum of '+money(max)+'.',fix];
+  if(hasMin&&amount<min)return [SUGGESTED,money(amount)+' is below the funder’s stated minimum of '+money(min)+'.',fix];
+  return [DONE,money(amount)];
+}
+function aiItem(app,brain,reading,now){
+  const e=Conditions.effective(app,brain,reading,now),r=e.record,badge=Conditions.badge(e),fix={tab:'ai-conditions',label:'Open AI conditions'};
+  let blocker=null;try{Conditions.gate(app,brain,reading);}catch(err){blocker=err.message;}
+  if(blocker)return [BLOCKER,blocker,fix,badge];
+  const s=r?.automatic?r.scan:null;
+  if(s&&!s.sources.length)return [SUGGESTED,'No funder source captured yet, so there was nothing to check. Drafting follows your organization’s AI policy; OA checks again when a funder source is added.',fix,badge];
+  if(s?.disclosure)return [SUGGESTED,'The funder asks about AI use: “'+s.disclosure.quote+'” Add the disclosure before you submit.',fix,badge];
+  if(s?.matches.length)return [SUGGESTED,'The funder mentions AI but OA found no prohibition: “'+s.matches[0].quote+'”',fix,badge];
+  if(s&&!s.complete)return [SUGGESTED,'OA checked the first '+s.scanned_characters.toLocaleString('en-US')+' of '+s.total_characters.toLocaleString('en-US')+' characters of funder text and found no AI language.',fix,badge];
+  if(r?.automatic)return [DONE,badge.replace(/^Funder AI policy: /,'Funder AI policy ')+'. Responsible: '+r.responsible_human+'.',null,badge];
+  return [DONE,'Reviewed by '+(r.responsible_human||'a person')+(r.checked_date?' on '+r.checked_date:'')+'.',null,badge];
+}
+function factsItem(app,brain){
+  const fix={action:'go-truth',label:'Open Truth Review'};
+  const programId=app.content.primary_program_id||First.chooseProgram(brain,app)?.id||null;
+  const inScope=f=>!f.research&&(!f.org_id||f.org_id===app.org_id)&&(!f.program_id||f.program_id===programId);
+  const approved=C.authorizedFacts(brain,app.id).filter(inScope),results=approved.filter(First.isResult);
+  const waiting=brain.facts.filter(f=>!f.research&&(f.review_required||['NEEDS_VERIFICATION','DRAFT','CONFLICTED'].includes(f.verification_status))).length;
+  const hidden=brain.facts.filter(f=>inScope(f)&&(f.internal_only||f.verification_status==='INTERNAL_ONLY')&&First.isResult(f)).length;
+  const extra=(hidden?' '+hidden+' result'+(hidden===1?' is':'s are')+' marked Internal Only.':'')+(waiting?' '+waiting+' fact'+(waiting===1?' is':'s are')+' waiting in Truth Review.':'');
+  if(results.length)return [DONE,results.length+' approved result'+(results.length===1?'':'s')+' and '+approved.length+' approved facts for this request.'+extra];
+  if(approved.length)return [SUGGESTED,approved.length+' approved facts, but no approved results for this program yet. Drafts will describe planned work as planned.'+extra,fix];
+  return [SUGGESTED,'No approved facts for this program yet. Narrative answers will ask for supporting details.'+extra,fix];
+}
+function portalItem(app,brain){
+  const facts=C.authorizedFacts(brain,app.id).filter(f=>(!f.org_id||f.org_id===app.org_id)&&!f.program_id&&!f.research&&f.verification_status!=='PROJECTED');
+  const missing=First.fields.map((field,i)=>facts.some(f=>field.keys.includes(First.key(f.fact_key))&&field.valid(String(f.value||'').trim()))?null:PORTAL_LABELS[i]).filter(Boolean);
+  if(!missing.length)return [DONE,'Legal name, website, email, phone and address are approved.'];
+  return [SUGGESTED,'Missing approved '+missing.join(', ').toLowerCase()+'. Portal forms ask for these.',{action:'go-truth',label:'Add facts'}];
+}
+function deadlineItem(app,now){
+  const raw=app.content.deadline,fix={action:'application-details',field:'deadline',label:'Edit deadline'};
+  if(!raw)return [SUGGESTED,'No deadline on file. Confirm it on the funder’s page.',fix];
+  const d=deadlineDate(raw);
+  if(!d)return [SUGGESTED,'Deadline on file: “'+String(raw).slice(0,120)+'”. OA can’t read it as a full date; confirm it.',fix];
+  // One day of grace so a time zone difference never blocks a same-day deadline.
+  if(d.getTime()+DAY<now.getTime())return [BLOCKER,'The deadline on file, '+day(d)+', has passed. If this is a new cycle, update the deadline.',fix];
+  const midnight=x=>Date.UTC(x.getUTCFullYear(),x.getUTCMonth(),x.getUTCDate());
+  const days=Math.max(0,Math.round((midnight(d)-midnight(now))/DAY));
+  return [DONE,day(d)+' ('+days+' day'+(days===1?'':'s')+' away)'];
+}
+function eligibilityItem(app,brain,now){
+  const fix={tab:'strategy',label:'Open eligibility'};
+  const rules=C.eligibility(app.content.eligibility,C.authorizedFacts(brain,app.id)).map(r=>Eligibility.effective(r,brain,app.id));
+  const failed=rules.filter(r=>r.status==='FAIL');
+  if(failed.length)return [BLOCKER,'Not eligible: '+failed.map(r=>(r.rule||r.fact_key||'Eligibility rule')+' ('+r.reason+')').join('; '),fix];
+  if(!rules.length)return [SUGGESTED,'No eligibility rules captured yet. Check 501(c)(3) status and service area against the funder’s page.',fix];
+  const open=rules.filter(r=>!Eligibility.resolved(r,brain,app.id)).length;
+  if(open)return [SUGGESTED,open+' of '+rules.length+' eligibility rule'+(rules.length===1?'':'s')+' need'+(open===1?'s':'')+' a check.',fix];
+  return [DONE,'All '+rules.length+' eligibility rule'+(rules.length===1?'':'s')+' pass.'];
+}
+function evaluate(app,brain,reading=null,{now=new Date()}={}){
+  const items=[];
+  const add=(id,label,[status,detail,fix=null,badge])=>items.push({id,label,status,detail,fix,...(badge?{badge}:{})});
+  add('questions','Questions',questionsItem(app,reading));
+  add('program','Program',programItem(app,brain));
+  add('amount','Request amount',amountItem(app));
+  add('ai_policy','AI policy',aiItem(app,brain,reading,now));
+  add('facts','Key facts',factsItem(app,brain));
+  add('portal','Portal basics',portalItem(app,brain));
+  add('deadline','Deadline',deadlineItem(app,now));
+  add('eligibility','Eligibility',eligibilityItem(app,brain,now));
+  const blockers=items.filter(i=>i.status===BLOCKER);
+  return {version:VERSION,items,can_draft:blockers.length===0,blockers,
+    suggested:items.filter(i=>i.status===SUGGESTED).length,
+    ai_badge:items.find(i=>i.id==='ai_policy').badge||null};
+}
+// Notes that travel with the draft: every item that still needs a glance.
+function flags(result){return result.items.filter(i=>i.status===SUGGESTED).map(({id,label,detail})=>({id,label,detail}));}
+module.exports={VERSION,DONE,SUGGESTED,BLOCKER,evaluate,flags,deadlineDate};
