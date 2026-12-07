@@ -355,6 +355,14 @@
 .gf-ready-actions .gf-note { margin: 0; flex: 1 1 320px; }
 .gf-draft-notes ul { margin: 0; padding-left: 1.2rem; }
 .gf-draft-notes li { margin-bottom: 6px; }
+/* Question intake (fix plan 1.4): three paths, in order. */
+.gf-intake-message { font-weight: 600; }
+.gf-intake-paths { margin: 12px 0 8px; padding-left: 1.4rem; }
+.gf-intake-paths > li { margin-bottom: 18px; }
+.gf-intake-paths h4 { margin: 0 0 4px; font-size: 1rem; }
+.gf-intake-paths p { margin: 0 0 8px; }
+.gf-intake textarea { width: 100%; box-sizing: border-box; margin-bottom: 8px; font: inherit; padding: 10px; border: 1px solid #b9c9cd; border-radius: 6px; }
+.gf-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 @media (max-width: 700px) {
   .gf-ready-item { grid-template-columns: 1fr; }
 }

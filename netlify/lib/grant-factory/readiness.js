@@ -13,7 +13,7 @@
 // This model only decides whether a first draft may be written. Final approval
 // and export keep every existing check in core.qa.
 const C=require('./core'),Conditions=require('./ai-conditions'),First=require('./first-draft'),
-  Eligibility=require('./eligibility'),Standard=require('./standard-questions');
+  Eligibility=require('./eligibility'),Standard=require('./standard-questions'),Portals=require('./portals');
 const VERSION='GRANT_READINESS_2026-12-07';
 const DONE='DONE',SUGGESTED='SUGGESTED',BLOCKER='BLOCKER';
 const DAY=86400000;
@@ -26,9 +26,13 @@ function deadlineDate(raw){
   const d=/^\d{4}-\d{2}-\d{2}$/.test(text)?new Date(text+'T23:59:59Z'):new Date(text);
   return Number.isFinite(+d)?d:null;
 }
+function listOf(items,word){return items.length<2?items.join(''):items.slice(0,-1).join(', ')+' '+word+' '+items[items.length-1];}
 function questionsItem(app,reading){
-  const n=app.questions.length,paste={action:'attach-application',label:'Paste or upload questions'};
-  if(!n)return [SUGGESTED,'No funder questions yet. Draft now writes to OA’s '+Standard.SET.length+' standard grant questions; paste or upload the funder’s questions to replace them.',paste];
+  const n=app.questions.length,paste={action:'paste-questions',label:'Paste questions'};
+  const intake=Portals.forApp(app),login=intake.portal?'The application is behind a login at '+intake.portal.name+'. ':'';
+  if(!n)return [SUGGESTED,'No funder questions yet. '+login+'Paste them'+(intake.template?', start from the '+intake.template.name+' template,':'')+' or Draft now with OA’s '+Standard.SET.length+' standard grant questions.',paste];
+  const template=app.content.portal_template&&Portals.template(app.content.portal_template.id);
+  if(Standard.only(app)&&template)return [SUGGESTED,'Using likely questions from the '+template.name+' template; confirm them in the portal. '+(app.content.portal_template.missing_steps?.length?'OA’s standard questions stand in for '+listOf(app.content.portal_template.missing_steps,'and')+' until you paste those questions.':''),paste];
   if(Standard.only(app))return [SUGGESTED,'Drafting to OA’s '+n+' standard questions. Paste or upload the funder’s questions when you have them.',paste];
   const loaded=n+' question'+(n===1?'':'s')+' loaded';
   if(reading&&reading.sources?.length&&!reading.complete)return [SUGGESTED,loaded+'. The funder source is longer than OA reads at once; check the original for anything missed.',{tab:'questions',label:'Open questions'}];

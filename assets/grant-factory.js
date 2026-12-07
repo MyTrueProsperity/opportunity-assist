@@ -691,9 +691,10 @@
     // Notes that travel with the draft, plus the kept standard-question draft.
     function draftNotes(){
       const fd=s.app.content.first_draft,archive=s.app.content.standard_draft_archive;let out='';
-      if(fd?.standard_questions)out+='<div class="gf-callout"><strong>Standard questions:</strong> these answers are written to OA’s standard grant questions, not the funder’s form. Paste or upload the funder’s questions to replace them; this draft will be kept for reference. '+btn('attach-application','Paste or upload questions')+'</div>';
+      const tpl=s.app.content.portal_template,std=s.app.questions.some(q=>q.standard_set);
+      if(tpl||std)out+='<div class="gf-callout"><strong>'+(tpl?'Template questions:':'Standard questions:')+'</strong> '+(tpl?'these answers use likely questions from a portal template'+(std?' plus OA’s standard questions for the steps it hasn’t captured':'')+'. Confirm each one in the portal.':'these answers are written to OA’s standard grant questions, not the funder’s form.')+' Paste or upload the funder’s questions to replace them; this draft will be kept for reference. '+btn('paste-questions','Paste questions')+'</div>';
       if(fd?.flags?.length)out+='<section class="gf-card gf-draft-notes"><h3>Notes on this draft</h3><ul>'+fd.flags.map(f=>'<li><strong>'+esc(f.label)+':</strong> '+esc(f.detail)+'</li>').join('')+'</ul></section>';
-      if(archive?.answers?.length)out+='<details class="gf-card"><summary>Earlier draft to OA’s standard questions (kept for reference)</summary>'+archive.answers.map(a=>'<h4>'+esc(a.question)+'</h4><p>'+esc(a.draft_text)+'</p>').join('')+'</details>';
+      if(archive?.answers?.length)out+='<details class="gf-card"><summary>Earlier provisional draft (kept for reference)</summary>'+archive.answers.map(a=>'<h4>'+esc(a.question)+'</h4><p>'+esc(a.draft_text)+'</p>').join('')+'</details>';
       return out;
     }
     const SCAN_KINDS={PROHIBITION:'Prohibition',DISCLOSURE:'Disclosure rule',MENTION:'Mention',FUNDER_SIDE:'Funder’s own use (not a rule for you)'};
@@ -972,13 +973,33 @@
     }
     function proposalView(locked){const r=s.app.proposal_analysis||{},saved=s.app.content.proposal_review;return '<section class="gf-card"><h3>Review the whole proposal</h3><p>Check the funding case across all answers, the shared budget and actual funder criteria. This review does not calculate eligibility, a funder score or funding probability.</p>'+(!locked&&s.data.role==='OWNER'?btn('proposal-review','Review criteria & complete proposal'):'')+'<p>'+esc(saved?.reviewed&&saved.signature===r.signature?'Whole-proposal review is current.':'Whole-proposal review is unresolved or stale.')+'</p>'+[...(r.issues||[]),...(r.warnings||[])].map(i=>'<p class="gf-note">'+esc(i.message)+'</p>').join('')+'<h4>Supplied funder criteria</h4>'+(r.criteria||[]).map(c=>'<blockquote>'+esc(c.text)+'</blockquote><p>'+esc(c.source_locator||'Compare with original')+'</p>').join('')+(!(r.criteria||[]).length?'<p>No funder rubric supplied. The following is an editorial checklist, not invented funder scoring.</p>':'')+(r.editorial_checklist||[]).map(x=>'<p>'+esc(x)+'</p>').join('')+'</section>';}
     function showProposalReview(){const r=s.app.proposal_analysis||{};dialog('Whole-proposal review','<p>Read the complete proposal and original criteria. A suggested match is not proof that a criterion is answered.</p>'+(r.criteria||[]).map((c,i)=>'<section class="gf-card"><blockquote>'+esc(c.text)+'</blockquote><label>Answers addressing this criterion<select multiple name="criterion'+i+'">'+options(s.app.questions.map(q=>[q.id,q.question_text.split('\n')[0]]),'')+'</select></label>'+area('criterion_note'+i,'How the answers satisfy this criterion')+'</section>').join('')+(r.issues||[]).map(i=>'<p class="gf-note">'+esc(i.message)+'</p>').join('')+area('note','Whole-proposal finding, evidence applicability and remaining limitations')+check('reviewed','I reviewed the whole proposal, costed scope and applicable funder criteria'),async f=>mutate('review_proposal',{reviewed:f.has('reviewed'),note:f.get('note'),criteria:(r.criteria||[]).map((c,i)=>({id:c.id,status:'COVERED',question_ids:f.getAll('criterion'+i),note:f.get('criterion_note'+i)}))}));}
-    function applicationImportView(locked){
+    // Fix plan 1.4: getting the questions in never dead-ends. Paste first,
+    // upload second, draft without them third (with a portal template when
+    // OA knows the funder's common form).
+    function provisionalOnly(){const q=s.app.questions||[];return q.length>0&&q.every(x=>x.standard_set||x.template_id);}
+    function questionIntakeView(locked){
+      if(locked||((s.app.questions||[]).length&&!provisionalOnly()))return '';
+      const k=s.app.question_intake||{},t=k.template,m=s.app.content.application_import;
+      const said=k.message||(m?.diagnosis?.message)||'Load the funder’s questions to draft real answers.';
+      const usingTemplate=!!s.app.content.portal_template;
+      return '<section class="gf-card gf-intake" aria-labelledby="gf-intake-title"><h3 id="gf-intake-title">Get the funder’s questions in</h3><p class="gf-intake-message">'+esc(said)+'</p>'+
+        (k.portal?.url?'<p class="gf-note">Portal: <a href="'+esc(k.portal.url)+'" target="_blank" rel="noopener">'+esc(k.portal.name)+'</a>. Sign in there yourself; OA never signs in or submits for you.</p>':'')+
+        '<ol class="gf-intake-paths">'+
+        '<li><h4>Paste the questions</h4><p>Copy them from the portal or the funder’s instructions, all at once. OA splits them into questions and reads character and word limits.</p><label class="gf-sr" for="gf-paste">Pasted questions</label><textarea id="gf-paste" rows="8" placeholder="Paste every question, with its limit if the portal shows one."></textarea>'+btn('load-pasted','Load questions','',true)+'</li>'+
+        '<li><h4>Upload the application</h4><p>A PDF, Word (DOCX) or text file of the application, up to 3 MB.</p>'+btn('attach-application','Upload application')+'</li>'+
+        '<li><h4>Draft without the funder’s questions</h4>'+(t?'<p>'+(usingTemplate?'Using likely questions from the '+esc(t.name)+' template. ':'Start from the '+esc(t.name)+' template: likely questions to confirm in the portal. ')+(t.missing_steps?.length?'It doesn’t have '+esc(t.missing_steps.length<2?t.missing_steps.join(''):t.missing_steps.slice(0,-1).join(', ')+' or '+t.missing_steps.at(-1))+' yet, so OA’s standard questions stand in for those. ':'')+esc(t.note||'')+'</p>'+(usingTemplate?'':btn('apply-template','Use the template',t.id)):'<p>Draft now (above) writes to OA’s standard grant questions. They are replaced, and the draft kept for reference, when the funder’s questions arrive.</p>')+'</li>'+
+        '</ol>'+(m?'<details><summary>What OA checked</summary>'+applicationImportView(false,true)+'</details>':'')+'</section>';
+    }
+    function applicationImportView(locked,embedded=false){
       const a=s.app.content,m=a.application_import;if(!m)return '';
+      if(!embedded&&!locked&&(!(s.app.questions||[]).length||provisionalOnly()))return '';
       const publicLink=value=>{try{const u=new URL(value);if(!/^https?:$/.test(u.protocol)||u.username||u.password||[...u.searchParams.keys()].some(k=>/^(?:access_token|token|api_key|key|secret|session|authorization|auth|code|signature|sig)$/i.test(k)))return '';return '<a href="'+esc(u.href)+'" target="_blank" rel="noopener">Open captured source</a>';}catch{return '';}};
       const receipt=(r,retry=false)=>'<div><strong>'+esc(retry?'Latest retry: ':'')+esc(r.diagnosis?.title||label(r.status))+'</strong> '+publicLink(r.url)+(r.diagnosis?'<p>'+esc(r.diagnosis.message)+'</p>':(r.warnings||[]).map(w=>'<p class="gf-note">'+esc(w)+'</p>').join(''))+((r.attempts||[]).length?'<details open><summary>Sources checked</summary>'+r.attempts.map(x=>'<p>'+esc(x.url||'Source URL withheld')+'<br>'+esc(x.reason||label(x.code))+'</p>').join('')+'</details>':'')+'</div>';
       const source=a.source_metadata||{};
       const identity=a.entry_path==='STANDALONE'?'<p class="gf-note">Standalone grant: '+esc(a.grant_program_name)+' · Funder: '+esc(a.funder_name||'Not entered')+' · Cycle: '+esc(a.application_cycle||'Not entered')+'. Compare your entries with the actual funder requirements.</p>':'<p class="gf-note">Captured funder: '+esc(source.fields?.funder_name||'Unknown')+' · Program: '+esc(source.fields?.grant_program_name||'Unknown')+' · Cycle: '+esc(source.fields?.application_cycle||'Unknown')+' · Deadline: '+esc(source.fields?.deadline||'Unknown')+'</p><p class="gf-note">Source review: '+esc(label(source.review_status||'UNVERIFIED'))+' · Last verified: '+esc(source.verified_at||'Not recorded')+'</p>';
-      return '<section class="gf-card"><h3>Application source</h3>'+receipt(m)+(m.last_retry?receipt(m.last_retry,true):'')+identity+(source.warnings||[]).map(w=>'<p class="gf-note">'+esc(w)+'</p>').join('')+(!locked?btn('retry-application-import','Retry with corrected source')+btn('attach-application','Upload complete application'):'')+'<p class="gf-note">Retry checks at most three public pages. It uses no AI calls, preserves saved answers, and asks you to review changes to existing questions.</p></section>';
+      const body=receipt(m)+(m.last_retry?receipt(m.last_retry,true):'')+identity+(source.warnings||[]).map(w=>'<p class="gf-note">'+esc(w)+'</p>').join('');
+      if(embedded)return body+(!locked?btn('retry-application-import','Try a different public link'):'')+'<p class="gf-note">A different link is checked once, on at most three public pages, with no AI calls. Login portals are never fetched.</p>';
+      return '<section class="gf-card"><h3>Application source</h3>'+body+(!locked?btn('retry-application-import','Retry with corrected source')+btn('attach-application','Upload complete application'):'')+'<p class="gf-note">Retry checks at most three public pages. It uses no AI calls, preserves saved answers, and asks you to review changes to existing questions.</p></section>';
     }
     function renderApplication(el) {
       const app = s.app,
@@ -999,7 +1020,7 @@
         btn("export-docx", "Export DOCX") +
         btn("export-zip", "Funder package") +
         (s.data.role==="OWNER"?btn("export-internal_zip", "Internal review package") + btn("export-json", "Internal evidence JSON"):"") +
-        '</div></div>' + readinessPanel(locked) + applicationImportView(locked) + '<div class="gf-tabs">' +
+        '</div></div>' + readinessPanel(locked) + questionIntakeView(locked) + applicationImportView(locked) + '<div class="gf-tabs">' +
         [
           ["questions", "Questions & drafts"],
           ["requirements", "Source checklist"],
@@ -1096,7 +1117,7 @@
                 ) +
                 '</p><div class="gf-toolbar">' +
                 (!locked
-                  ? (q.question_type === 'NARRATIVE' && a.parser_reviewed && a.strategy?.approved ? btn("draft", "Draft from evidence", q.id) : '<span class="gf-note">' + (ans?.draft_method==='APPROVED_FIELD_COPY'?'Copied from approved facts. Review this value.':q.question_type !== 'NARRATIVE'?'Enter this response yourself.':'Review extraction and strategy to enable individual redrafting.') + '</span>') +
+                  ? (q.question_type === 'NARRATIVE' && a.strategy?.approved ? btn("draft", "Draft from evidence", q.id) : '<span class="gf-note">' + (ans?.draft_method==='APPROVED_FIELD_COPY'?'Copied from approved facts. Review this value.':q.question_type !== 'NARRATIVE'?'Enter this response yourself.':'Approve the strategy to enable individual redrafting.') + '</span>') +
                     btn("save-answer", "Save & select evidence", q.id, true) +
                     btn("audit", "Audit claims", q.id) +
                     btn("approve-answer", "Approve answer", q.id)
@@ -1445,6 +1466,20 @@
             message(s.app.content.reconciliation_preview?'Source imported. Review the proposed repairs before applying them.':'Source check completed. Review the application source result.');
           });
           retryDialog.querySelector('[type="submit"]').textContent='Check source';
+        }else if(action==='paste-questions'){
+          const box=main.querySelector('#gf-paste');
+          if(box){box.scrollIntoView({block:'center',behavior:'smooth'});box.focus();}
+          else message('Use Add complete application source under Questions & drafts to paste or upload the funder’s questions.');
+        }else if(action==='load-pasted'){
+          const text=main.querySelector('#gf-paste')?.value||'';
+          if(!text.trim())throw Error('Paste the funder’s questions first.');
+          if(Object.keys(s.unsaved).some(id=>s.unsaved[id]!==s.app.answers.find(x=>x.question_id===id)?.draft_text))throw Error('Save your changed answers before loading new questions.');
+          await mutate('attach_application',{text});
+          const n=s.app.questions.length;
+          message(n?'Loaded '+n+' question'+(n===1?'':'s')+'. Check them against the funder’s form, then use Draft now.':'OA could not find questions in that text. Paste each question on its own line, with its limit if the portal shows one.',!n);
+        }else if(action==='apply-template'){
+          await mutate('apply_portal_template',{template_id:id});
+          message('Loaded likely questions from the template. Confirm them in the portal, then use Draft now.');
         }else if(action==='attach-application'){
           dialog('Upload the complete application', '<p>Use the full application, including portal fields, instructions and attachments.</p><label>Application file (PDF, DOCX or text; maximum 3 MB)<input type="file" name="file" accept=".pdf,.docx,.txt"></label>'+area('text','Or paste all application questions')+'<p>Saved answers remain in place. If fields change, review the repair preview before applying it.</p>' ,async f=>{
             const file=f.get('file');const payload=file?.size?await filePayload(file):{text:f.get('text')};
