@@ -339,6 +339,25 @@
 .gf [hidden] {
   display: none !important;
 }
+/* Readiness panel (fix plan 1.1). Status is carried by a word, a symbol and a
+   border style (solid, dashed, double), never by color alone. */
+.gf-readiness { border-width: 2px; }
+.gf-ai-badge { display: inline-block; font-size: 0.85rem; padding: 4px 10px; border: 1px solid #b9c9cd; border-radius: 6px; background: #f6f9f9; color: #203c48; }
+.gf-ready-list { list-style: none; margin: 12px 0; padding: 0; }
+.gf-ready-item { display: grid; grid-template-columns: 7.5rem 1fr auto; gap: 12px; align-items: start; padding: 10px 12px; margin: 0 0 6px; border-left: 4px solid #c8d6d9; border-radius: 4px; background: #fbfcfc; }
+.gf-ready-item .btn { white-space: nowrap; }
+.gf-ready-status { font-weight: 600; font-size: 0.88rem; }
+.gf-ready-text strong { margin-right: 6px; }
+.gf-ready-item.is-check { border-left: 4px dashed #8a6d1f; background: #fffdf6; }
+.gf-ready-item.is-blocked { border-left: 6px double #7a1f1f; background: #fdf4f3; }
+.gf-ready-item.is-blocked .gf-ready-status { text-transform: uppercase; letter-spacing: 0.04em; }
+.gf-ready-actions { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.gf-ready-actions .gf-note { margin: 0; flex: 1 1 320px; }
+.gf-draft-notes ul { margin: 0; padding-left: 1.2rem; }
+.gf-draft-notes li { margin-bottom: 6px; }
+@media (max-width: 700px) {
+  .gf-ready-item { grid-template-columns: 1fr; }
+}
 @media (max-width: 700px) {
   .gf-entry-choices { grid-template-columns: 1fr; }
   .gf-dialog .btn { min-height: 44px; white-space: normal; }

@@ -71,6 +71,12 @@ async function createTestRepo() {
   );
   await pg.exec(retryRejections);
   await pg.exec(retryRejections);
+  const aiPolicy = fs.readFileSync(
+    path.join(__dirname, "../../supabase/grant-factory/20261207000001_workspace_ai_policy.sql"),
+    "utf8",
+  );
+  await pg.exec(aiPolicy);
+  await pg.exec(aiPolicy);
   await pg.exec(
     `insert into gf_workspaces(org_id) values('${ORG}'),('${OTHER}');insert into gf_members values('${ORG}','${OWNER}','OWNER'),('${ORG}','${MANAGER}','GRANT_MANAGER'),('${OTHER}','${OUTSIDER}','OWNER');`,
   );
@@ -180,6 +186,7 @@ async function createTestRepo() {
       revision: w.brain_revision,
       voice: w.voice,
       framework: w.framework || null,
+      ai_policy: w.ai_policy || null,
       facts: (await db.all("gf_facts", { org_id: "eq." + ctx.org_id })).map(
         flatten,
       ),

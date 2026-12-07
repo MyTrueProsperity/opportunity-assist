@@ -134,6 +134,8 @@ function repository(env = process.env, fetcher = fetch, db = createDb(env, fetch
         revision: workspace.brain_revision,
         voice: workspace.voice,
         framework: workspace.framework || null,
+        // NULL until an owner saves one; ai-conditions.js then uses the built-in default.
+        ai_policy: workspace.ai_policy || null,
         facts: full ? [...orgFacts, ...researchFacts(research)] : orgFacts,
         research: full ? research : null,
         research_summary: full ? researchSummary(research) : research,
