@@ -29,21 +29,22 @@ const TEMPLATES=[{
   captured_steps:['Organization Information'],
   note:'The form branches on earlier answers, so the portal may show questions that are not listed here.',
   questions:[
-    ['Organization Information','Tax Exemption Date','DATE'],
+    // "profile" names the Portal Profile field (and address part) that fills each one.
+    ['Organization Information','Tax Exemption Date','DATE',{profile:['tax_exemption_date']}],
     ['Organization Information','Tax Exemption Comments','OTHER',{limit:1000}],
-    ['Organization Information','Organization Name','OTHER'],
-    ['Organization Information','Also Known As / Doing Business As','OTHER',{limit:100}],
-    ['Organization Information','Country','OTHER'],
-    ['Organization Information','Address 1','OTHER'],
+    ['Organization Information','Organization Name','OTHER',{profile:['legal_name']}],
+    ['Organization Information','Also Known As / Doing Business As','OTHER',{limit:100,profile:['other_names']}],
+    ['Organization Information','Country','OTHER',{profile:['mailing_address','country']}],
+    ['Organization Information','Address 1','OTHER',{profile:['mailing_address','line1']}],
     // Worded so the legal-address fact is not copied into every address line.
-    ['Organization Information','Second address line (Address 2)','OTHER',{required:false}],
-    ['Organization Information','Third address line (Address 3)','OTHER',{required:false}],
-    ['Organization Information','City','OTHER'],
-    ['Organization Information','State','OTHER'],
-    ['Organization Information','Zip','OTHER'],
-    ['Organization Information','Physical Address','OTHER'],
-    ['Organization Information','Website Address','OTHER'],
-    ['Organization Information','Organization Type','SINGLE_SELECT',{options:ORGANIZATION_TYPES}],
+    ['Organization Information','Second address line (Address 2)','OTHER',{required:false,profile:['mailing_address','line2']}],
+    ['Organization Information','Third address line (Address 3)','OTHER',{required:false,profile:['mailing_address','line3']}],
+    ['Organization Information','City','OTHER',{profile:['mailing_address','city']}],
+    ['Organization Information','State','OTHER',{profile:['mailing_address','state']}],
+    ['Organization Information','Zip','OTHER',{profile:['mailing_address','zip']}],
+    ['Organization Information','Physical Address','OTHER',{profile:['physical_address']}],
+    ['Organization Information','Website Address','OTHER',{profile:['website']}],
+    ['Organization Information','Organization Type','SINGLE_SELECT',{options:ORGANIZATION_TYPES,profile:['organization_type']}],
   ],
 }];
 function host(url){try{const u=new URL(String(url||''));return /^https?:$/.test(u.protocol)?u.hostname:null;}catch{return null;}}
@@ -87,4 +88,10 @@ function questions(t){
     question_category:step,status:'NEEDS_REVIEW',instruction_sources:[],template_id:t.id,template_version:t.version,
   }));
 }
-module.exports={PORTALS,TEMPLATES,detect,template,templateFor,knownUrls,forApp,summary,message,questions};
+// The Portal Profile field behind a template question, if any.
+function profileFor(q){
+  const t=q?.template_id&&template(q.template_id);if(!t)return null;
+  const def=t.questions.find(([,label])=>label===q.source_quote);
+  const p=def?.[3]?.profile;return p?{field:p[0],part:p[1]||null}:null;
+}
+module.exports={PORTALS,TEMPLATES,detect,template,templateFor,knownUrls,forApp,summary,message,questions,profileFor};

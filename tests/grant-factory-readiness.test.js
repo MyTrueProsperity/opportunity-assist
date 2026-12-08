@@ -59,7 +59,7 @@ test('with no questions and no program, the panel lists what is missing and Draf
     assert.equal(item(ready,'facts').status,'DONE');
     assert.match(item(ready,'questions').detail,/standard grant questions/);
     assert.match(item(ready,'program').detail,/Synthetic Professional Academy/);
-    assert.match(item(ready,'portal').detail,/email, phone, address/);
+    assert.match(item(ready,'portal').detail,/Portal Profile needs EIN, mailing address, phone, organization email and tax exemption effective date\./);assert.deepEqual(item(ready,'portal').fix,{view:'portal',label:'Open Portal Profile'});
     assert.equal(item(ready,'questions').fix.action,'paste-questions');
 
     a=await draftAll(svc,owner,a);

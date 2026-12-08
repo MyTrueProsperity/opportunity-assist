@@ -77,6 +77,12 @@ async function createTestRepo() {
   );
   await pg.exec(aiPolicy);
   await pg.exec(aiPolicy);
+  const portalProfile = fs.readFileSync(
+    path.join(__dirname, "../../supabase/grant-factory/20261208000001_workspace_portal_profile.sql"),
+    "utf8",
+  );
+  await pg.exec(portalProfile);
+  await pg.exec(portalProfile);
   await pg.exec(
     `insert into gf_workspaces(org_id) values('${ORG}'),('${OTHER}');insert into gf_members values('${ORG}','${OWNER}','OWNER'),('${ORG}','${MANAGER}','GRANT_MANAGER'),('${OTHER}','${OUTSIDER}','OWNER');`,
   );
@@ -187,6 +193,7 @@ async function createTestRepo() {
       voice: w.voice,
       framework: w.framework || null,
       ai_policy: w.ai_policy || null,
+      portal_profile: w.portal_profile || null,
       facts: (await db.all("gf_facts", { org_id: "eq." + ctx.org_id })).map(
         flatten,
       ),
