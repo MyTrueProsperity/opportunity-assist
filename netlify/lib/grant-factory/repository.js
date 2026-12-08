@@ -136,6 +136,8 @@ function repository(env = process.env, fetcher = fetch, db = createDb(env, fetch
         framework: workspace.framework || null,
         // NULL until an owner saves one; ai-conditions.js then uses the built-in default.
         ai_policy: workspace.ai_policy || null,
+        // Portal Profile picks between disagreeing facts (fix plan 2.2).
+        portal_profile: workspace.portal_profile || null,
         facts: full ? [...orgFacts, ...researchFacts(research)] : orgFacts,
         research: full ? research : null,
         research_summary: full ? researchSummary(research) : research,

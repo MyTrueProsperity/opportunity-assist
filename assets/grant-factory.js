@@ -330,6 +330,7 @@
           ["start", "Start here"],
           ["applications", "Applications"],
           ["brain", "Organization Brain"],
+          ["portal", "Portal Profile"],
           ["truth", "Truth Review · " + pending],
           ["programs", "Programs"],
           ["research", "Research Library"],
@@ -400,6 +401,7 @@
       else if (s.app && s.tab === "applications") renderApplication(content);
       else if (s.tab === "applications") renderApplications(content);
       else if (["brain", "truth"].includes(s.tab)) renderBrain(content);
+      else if (s.tab === "portal") renderPortalProfile(content);
       else if (s.tab === "programs") renderPrograms(content);
       else if (s.tab === "research") renderResearch(content);
       else if (s.tab === "vault") renderVault(content);
@@ -669,6 +671,46 @@
 
     function guidanceTraceView(q,ans){const r=s.app.guidance_reviews?.find(r=>r.question_id===q.id);if(!r?.packet.sources.length)return '';return '<details class="gf-card"><summary>How writing research was applied · '+esc(r.current&&r.trace?.reviewed?'Reviewed':'Needs review')+'</summary><p>Internal writing review; excluded from funder exports. Selecting a guide does not prove it was applied.</p>'+r.packet.sources.map(g=>{const a=r.trace?.assessments.find(a=>a.key===g.key);return '<h4>'+esc(g.record_id+' · '+g.title)+'</h4><p>'+esc(label(g.metadata.category))+' · '+esc(g.applicability)+'</p><blockquote>'+esc(g.guidance)+'</blockquote>'+((a?.compilation_passages||[]).map(p=>'<blockquote>'+esc(p.passage)+'</blockquote><p class="gf-meta">'+esc(p.locator)+(p.truncated?' · excerpt':'')+'</p>').join(''))+'<p>'+esc(g.locator)+' · '+esc(g.note)+'</p><p>'+esc(label(a?.status||'NEEDS_INPUT'))+': '+esc(a?.reason||'Assessment needed')+'</p>'+(a?.answer_quote?'<blockquote>'+esc(a.answer_quote)+'</blockquote>':'');}).join('')+btn('guide-review','Review guide application',q.id)+'</details>';}
     function showGuideReview(id){const strategy=id==='strategy',r=strategy?s.app.strategy_guidance_review:s.app.guidance_reviews.find(r=>r.question_id===id),a=strategy?{draft_text:s.app.content.strategy?.primary_case}:s.app.answers.find(a=>a.question_id===id);if(!a?.draft_text){message('Save an answer before reviewing guidance.');return;}dialog('Review guidance for this answer','<p>Explain the substantive change, not just a citation or stylistic improvement. An applied guide needs an exact passage from the saved answer. Use Needs input when its requirements are unmet, or explain why it does not apply.</p>'+r.packet.sources.map((g,i)=>{const old=r.trace?.assessments.find(a=>a.key===g.key);return '<details class="gf-card" open><summary>'+esc(g.record_id+' · '+g.title)+'</summary><blockquote>'+esc(g.guidance)+'</blockquote>'+((old?.compilation_passages||[]).map(p=>'<blockquote>'+esc(p.passage)+'</blockquote><p>'+esc(p.locator)+'</p>').join(''))+'<p>'+esc(g.note)+'</p>'+select('g'+i+'status','Assessment',['NEEDS_INPUT','APPLIED','NOT_APPLICABLE'],old?.status||'NEEDS_INPUT')+area('g'+i+'reason','Action or applicability reason',old?.reason)+area('g'+i+'quote','Exact answer passage showing the change',old?.answer_quote)+'</details>';}).join(''),async f=>mutate(strategy?'review_strategy_guidance':'review_guidance',{question_id:strategy?undefined:id,assessments:r.packet.sources.map((g,i)=>({key:g.key,status:f.get('g'+i+'status'),reason:f.get('g'+i+'reason'),answer_quote:f.get('g'+i+'quote')}))}));}
+    // Fix plan 2.2: the Portal Profile and the Portal pack. Values are copied
+    // with one click; every value shows the fact it came from.
+    function copyBtn(value,label){
+      if(!String(value||'').trim())return '';
+      s.copy=s.copy||[];const i=s.copy.push(String(value))-1;
+      return '<button type="button" class="btn btn-ghost btn-sm" data-action="copy-value" data-id="'+i+'" aria-label="Copy '+esc(label||'value')+'">Copy</button>';
+    }
+    function countLine(r){
+      const len=r.length??String(r.value||'').length,unit=r.unit||'characters';
+      if(r.limit?.value)return '<span class="gf-count'+(r.over?' is-over':'')+'">'+(r.over?'Over the limit: ':'')+len.toLocaleString('en-US')+' of '+Number(r.limit.value).toLocaleString('en-US')+' '+unit+'</span>';
+      return String(r.value||'').trim()?'<span class="gf-count">'+len.toLocaleString('en-US')+' characters</span>':'';
+    }
+    const PORTAL_STATUS={FILLED:['✓','Ready'],READY:['✓','Ready'],DRAFT:['●','Draft'],NEEDED:['○','Needed'],CONFLICT:['✕','Conflict: pick one'],OPTIONAL:['–','Optional']};
+    function portalStatus(st){const [mark,word]=PORTAL_STATUS[st]||PORTAL_STATUS.NEEDED;return '<span class="gf-portal-status is-'+String(st).toLowerCase()+'"><span aria-hidden="true">'+mark+'</span> '+word+'</span>';}
+    function sourceLine(sources){
+      if(!sources?.length)return '';
+      return '<span class="gf-note">From: '+sources.map(x=>esc(x.display_name)+(x.source_reference?' ('+esc(x.source_reference)+(x.source_locator?', '+esc(x.source_locator):'')+')':'')).join('; ')+'</span>';
+    }
+    function portalField(f){
+      const owner=s.data.role==='OWNER';
+      let body='';
+      if(f.status==='FILLED')body='<div class="gf-portal-value">'+esc(f.value)+'</div>'+sourceLine(f.sources)+(f.chosen?'<span class="gf-note">Chosen for portals from '+f.options.length+' approved values.</span>':'');
+      else if(f.status==='CONFLICT')body='<p class="gf-note">Approved facts disagree. Pick the one portals should use; no fact is changed.</p><ul class="gf-portal-options">'+f.options.map(o=>'<li><span>'+esc(o.value)+'</span> '+sourceLine([o.source])+(owner?btn('portal-pick','Use this',f.id+'|'+o.fact_id):'')+'</li>').join('')+'</ul>'+(owner?'':'<p class="gf-note">An executive owner picks between approved values.</p>');
+      else body='<label class="gf-sr" for="gf-portal-'+f.id+'">'+esc(f.label)+'</label><div class="gf-portal-entry"><input id="gf-portal-'+f.id+'" name="portal-'+f.id+'" type="text" placeholder="'+(f.format==='date'?'For example 2021-01-05':'Enter the value')+'">'+btn('portal-save','Save',f.id)+'</div>'+(f.hints?.length?'<span class="gf-note">'+esc(f.hints.join('. '))+'.</span>':'')+'<span class="gf-note">'+(owner?'Saved as an approved fact labeled “Entered in Portal Profile.”':'Saved to Truth Review for an owner to approve.')+'</span>';
+      return '<li class="gf-portal-field"><div class="gf-portal-head"><strong>'+esc(f.label)+'</strong>'+portalStatus(f.status)+'</div>'+body+'<div class="gf-portal-tools">'+(f.status==='FILLED'?copyBtn(f.value,f.label)+countLine({value:f.value,limit:f.limit?{value:f.limit}:null,over:f.limit&&f.value.length>f.limit}):'')+'</div></li>';
+    }
+    function renderPortalProfile(el){
+      s.copy=[];
+      const p=s.data.portal_profile;if(!p){el.innerHTML='<div class="gf-card"><p>Portal Profile is not available.</p></div>';return;}
+      const groups=[...new Set(p.fields.map(f=>f.group))];
+      el.innerHTML='<section class="gf-card"><h2>Portal Profile</h2><p>The fields funder portals ask for first, filled from your approved facts. Copy each value into the portal. '+(p.needed?p.needed+' field'+(p.needed===1?' is':'s are')+' Needed':'Nothing is Needed')+(p.conflicts?' and '+p.conflicts+' need'+(p.conflicts===1?'s':'')+' a pick':'')+'.</p></section>'+
+        groups.map(g=>'<section class="gf-card"><h3>'+esc(g)+'</h3><ul class="gf-portal-list">'+p.fields.filter(f=>f.group===g).map(portalField).join('')+'</ul></section>').join('');
+    }
+    function portalPackView(){
+      s.copy=[];
+      const p=s.app.portal_pack;if(!p)return '<div class="gf-card"><p>The Portal pack is not available.</p></div>';
+      const sections=[...new Set(p.rows.map(r=>r.section))];
+      return '<section class="gf-card"><h3>Portal pack'+(p.template?': '+esc(p.template.name):'')+'</h3><p>Every value in the order the portal asks for it, ready to copy. '+(p.needed?p.needed+' still need'+(p.needed===1?'s':'')+' a value. ':'')+(p.over?p.over+' '+(p.over===1?'is':'are')+' over the portal’s limit. ':'')+'Fill profile values once in <button type="button" class="btn btn-ghost btn-sm" data-tab="portal">Portal Profile</button>; they apply to every application. OA never signs in to a portal or submits for you.</p></section>'+
+        sections.map(sec=>'<section class="gf-card"><h4>'+esc(sec)+'</h4><ul class="gf-portal-list">'+p.rows.filter(r=>r.section===sec).map(r=>'<li class="gf-portal-field'+(r.over?' is-over':'')+'"><div class="gf-portal-head"><strong>'+esc(r.label)+'</strong>'+portalStatus(r.status)+'</div>'+(String(r.value||'').trim()?'<div class="gf-portal-value">'+esc(r.value)+'</div>':'')+(r.note?'<span class="gf-note">'+esc(r.note)+'</span>':'')+(String(r.value||'').trim()?sourceLine(r.sources):'')+'<div class="gf-portal-tools">'+copyBtn(r.value,r.label)+countLine(r)+'</div></li>').join('')+'</ul></section>').join('');
+    }
     // Fix plan 1.1: one checklist of what stands between this application and a
     // draft. Each status is a word plus a symbol, so it reads without color.
     const READY_STATUS={DONE:['✓','Done','is-done'],SUGGESTED:['●','Check','is-check'],BLOCKER:['✕','Blocked','is-blocked']};
@@ -684,6 +726,7 @@
     function readinessFix(i){
       const f=i.fix;if(!f)return '';
       if(f.tab)return '<button type="button" class="btn btn-ghost btn-sm" data-apptab="'+esc(f.tab)+'">'+esc(f.label||'Open')+'</button>';
+      if(f.view)return '<button type="button" class="btn btn-ghost btn-sm" data-tab="'+esc(f.view)+'">'+esc(f.label||'Open')+'</button>';
       return '<button type="button" class="btn btn-ghost btn-sm" data-action="'+esc(f.action)+'" data-id=""'+(f.field?' data-focus="'+esc(f.field)+'"':'')+'>'+esc(f.label||'Fix')+'</button>';
     }
     function readinessPanel(locked){
@@ -1040,6 +1083,7 @@
           ["reviewers", "Reviewer responses"],
           ["attachments", "Attachments"],
           ["input", "Needs My Input"],
+          ["portal-pack", "Portal pack"],
           ["review", "QA & human review"],
           ["history", "History"],
         ]
@@ -1060,6 +1104,7 @@
       else if(s.appTab==="project")box.innerHTML=projectView(locked);
       else if(s.appTab==="proposal")box.innerHTML=proposalView(locked);
       else if(s.appTab==="ai-conditions")box.innerHTML=aiConditionsView(locked);
+      else if(s.appTab==="portal-pack")box.innerHTML=portalPackView();
       else if(s.appTab==="reviewers")box.innerHTML=reviewerView(locked);
       else if (s.appTab === "questions") {
         box.innerHTML = draftNotes() +
@@ -1475,6 +1520,22 @@
             message(s.app.content.reconciliation_preview?'Source imported. Review the proposed repairs before applying them.':'Source check completed. Review the application source result.');
           });
           retryDialog.querySelector('[type="submit"]').textContent='Check source';
+        }else if(action==='copy-value'){
+          const value=(s.copy||[])[Number(id)];
+          if(value==null)throw Error('Nothing to copy.');
+          await navigator.clipboard.writeText(value);
+          message('Copied.');
+        }else if(action==='portal-save'){
+          const value=main.querySelector('[name="portal-'+id+'"]')?.value||'';
+          if(!value.trim())throw Error('Enter a value first.');
+          const r=await api('save_portal_field',{brain_revision:s.data.brain.revision,field:id,value});
+          await refresh();
+          message(r.approved?'Saved. It now fills this field in every portal pack.':'Saved to Truth Review. It fills the field once an owner approves it.');
+        }else if(action==='portal-pick'){
+          const [field,fact]=String(id).split('|');
+          await api('save_portal_selection',{brain_revision:s.data.brain.revision,field,fact_id:fact});
+          await refresh();
+          message('Choice saved. Portals will use this value.');
         }else if(action==='accept-suggestion'){
           await mutate('accept_suggestion',{item:id});
           message(id==='program'?'Program accepted.':'Request amount accepted.');

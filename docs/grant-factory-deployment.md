@@ -33,6 +33,9 @@ Apply these additive files to the existing Supabase project in order:
 8. `supabase/grant-factory/20260927000001_strategy_rejections.sql`
 9. `supabase/grant-factory/20260927000002_strategy_retry_rejections.sql`
 10. `supabase/grant-factory/20261207000001_workspace_ai_policy.sql`
+11. `supabase/grant-factory/20261208000001_workspace_portal_profile.sql`
+
+The eleventh migration adds a nullable `portal_profile` column to `gf_workspaces` and the owner-only `gf_set_portal_selection` function, which records which fact portals use when two approved facts disagree. Facts are never changed by it, and the Portal Profile works before it is applied; only saving a pick needs it.
 
 The tenth migration adds a nullable `ai_policy` column to `gf_workspaces` and the owner-only `gf_set_ai_policy` function. A NULL policy means the built-in default: AI may be used for preparation, editing and drafting unless the funder prohibits it, and OA records each application's funder AI rules automatically from the captured sources. The code works before this migration is applied (it uses the built-in default); only saving a different organization policy needs it.
 

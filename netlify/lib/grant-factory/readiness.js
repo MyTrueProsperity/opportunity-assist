@@ -13,7 +13,7 @@
 // This model only decides whether a first draft may be written. Final approval
 // and export keep every existing check in core.qa.
 const C=require('./core'),Conditions=require('./ai-conditions'),First=require('./first-draft'),
-  Eligibility=require('./eligibility'),Standard=require('./standard-questions'),Portals=require('./portals'),Amount=require('./request-amount');
+  Eligibility=require('./eligibility'),Standard=require('./standard-questions'),Portals=require('./portals'),Amount=require('./request-amount'),Profile=require('./portal-profile');
 const VERSION='GRANT_READINESS_2026-12-07';
 const DONE='DONE',SUGGESTED='SUGGESTED',BLOCKER='BLOCKER';
 const DAY=86400000;
@@ -94,11 +94,14 @@ function factsItem(app,brain){
   if(approved.length)return [SUGGESTED,approved.length+' approved facts, but no approved results for this program yet. Drafts will describe planned work as planned.'+extra,fix];
   return [SUGGESTED,'No approved facts for this program yet. Narrative answers will ask for supporting details.'+extra,fix];
 }
+// The portal fields nearly every funder asks for first (fix plan 2.2).
+const PORTAL_CORE=['legal_name','ein','mailing_address','phone','website','email','tax_exemption_date'];
 function portalItem(app,brain){
-  const facts=C.authorizedFacts(brain,app.id).filter(f=>(!f.org_id||f.org_id===app.org_id)&&!f.program_id&&!f.research&&f.verification_status!=='PROJECTED');
-  const missing=First.fields.map((field,i)=>facts.some(f=>field.keys.includes(First.key(f.fact_key))&&field.valid(String(f.value||'').trim()))?null:PORTAL_LABELS[i]).filter(Boolean);
-  if(!missing.length)return [DONE,'Legal name, website, email, phone and address are approved.'];
-  return [SUGGESTED,'Missing approved '+missing.join(', ').toLowerCase()+'. Portal forms ask for these.',{action:'go-truth',label:'Add facts'}];
+  const p=Profile.build(brain),core=p.fields.filter(f=>PORTAL_CORE.includes(f.id)),fix={view:'portal',label:'Open Portal Profile'};
+  const lower=l=>/^[A-Z0-9]{2,}\b/.test(l)?l:l.charAt(0).toLowerCase()+l.slice(1);
+  const missing=core.filter(f=>f.status==='NEEDED').map(f=>lower(f.label)),conflicts=core.filter(f=>f.status==='CONFLICT').map(f=>lower(f.label));
+  if(!missing.length&&!conflicts.length)return [DONE,'Legal name, EIN, address, phone, website, email and tax exemption date are ready in the Portal Profile.'];
+  return [SUGGESTED,[missing.length?'Portal Profile needs '+listOf(missing,'and')+'.':null,conflicts.length?'Pick one value for '+listOf(conflicts,'and')+'.':null].filter(Boolean).join(' ')+' Portal forms ask for these first.',fix];
 }
 function deadlineItem(app,now){
   const raw=app.content.deadline,fix={action:'application-details',field:'deadline',label:'Edit deadline'};

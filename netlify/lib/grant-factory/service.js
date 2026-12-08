@@ -16,7 +16,7 @@ const Guidance = require("./writing-guidance");
 const History = require("./funder-history");
 const Conditions=require("./ai-conditions"),Feedback=require("./reviewer-register");
 const Readiness=require("./readiness"),Standard=require("./standard-questions"),Portals=require("./portals"),Intake=require("./question-intake");
-const Giving=require("./funder-giving"),Amount=require("./request-amount");
+const Giving=require("./funder-giving"),Amount=require("./request-amount"),Profile=require("./portal-profile");
 const Requirements=require("./requirements"), Project=require("./project-model"), Proposal=require("./proposal-review"), Attachment=require("./attachment-review"), Eligibility=require("./eligibility");
 const { researchRules } = R;
 const { exportPackage } = require("./export");
@@ -731,6 +731,7 @@ function service(repo, ai, { dispatch = null, applicationFetch = null, givingLoa
           applications: await repo.listApps(ctx),
           ai_enabled: ai.enabled,
           document_types: DOCUMENT_TYPES,
+          portal_profile: Profile.build(brain),
         };
       }
       if (["search_profile_preview","search_profile_transfer"].includes(action)) {
@@ -764,6 +765,29 @@ function service(repo, ai, { dispatch = null, applicationFetch = null, givingLoa
           p_expected: body.brain_revision,
           p_voice: C.str(body.voice, 3000),
         });
+        return { saved: true };
+      }
+      // Portal Profile (fix plan 2.2): type a missing value, or pick between
+      // two approved facts that disagree.
+      if (action === "save_portal_field") {
+        if (body.brain_revision !== brain.revision) C.fail("Truth changed. Refresh before saving.", 409);
+        const fact = Profile.factFor(C.str(body.field || "", 60), body.value, ctx);
+        await repo.writeBrain(ctx, brain, [{ table: "gf_facts", id: C.randomUUID(), content: fact }]);
+        return { saved: true, approved: fact.verification_status === "APPROVED" };
+      }
+      if (action === "save_portal_selection") {
+        owner(ctx);
+        if (body.brain_revision !== brain.revision) C.fail("Truth changed. Refresh before saving.", 409);
+        const field = Profile.build(brain).fields.find((f) => f.id === body.field);
+        if (!field?.options?.some((o) => o.fact_id === body.fact_id)) C.fail("Choose one of the approved values for this field.");
+        try {
+          await repo.db.rpc("gf_set_portal_selection", { p_org: ctx.org_id, p_actor: ctx.user_id, p_expected: body.brain_revision, p_field: field.id, p_fact: body.fact_id });
+        } catch (e) {
+          if (/Revision conflict/.test(e.message)) C.fail("Organization settings changed. Refresh before saving.", 409);
+          if (/PGRST202|Could not find the function|does not exist/.test(String(e.code) + e.message))
+            C.fail("Saving a Portal Profile choice is waiting on a database update.", 503);
+          throw e;
+        }
         return { saved: true };
       }
       if (action === "save_ai_policy") {
@@ -1120,7 +1144,7 @@ function service(repo, ai, { dispatch = null, applicationFetch = null, givingLoa
         let reading;
         try {reading = await G.load(repo,ctx,brain,app);} catch(e) {reading=G.read([],app);reading.warnings.push(e.message);}
         return {
-          app: {...Feedback.visible(app,brain,ctx.role), content:{...Feedback.visible(app,brain,ctx.role).content,eligibility:C.eligibility(app.content.eligibility,C.authorizedFacts(brain,app.id)).map(r=>Eligibility.effective(r,brain,app.id))},writing_brief: W.brief(brain,app,reading),requirements_checklist:{...Requirements.diagnostics(reading),review_current:Requirements.issues(app,brain).length===0,entries:Requirements.entries(app,brain)},project_validation:{...Project.validate(app.content.project_model,app.content),...(ctx.role!=='OWNER'&&Project.hasRestrictedSources(app.content.project_model,brain)?{totals:null,restricted:true}:{})},proposal_analysis:Proposal.analyze(app,brain),ai_condition_review:Conditions.context(app,brain,reading),readiness:Readiness.evaluate(app,brain,reading),question_intake:(()=>{const k=Portals.forApp(app);return {...k,message:Portals.message(k.portal,k.template)};})(),guidance_reviews:app.answers.map(a=>{const q=app.questions.find(q=>q.id===a.question_id),packet=Guidance.guidance(brain,app,reading,q);return {question_id:a.question_id,packet,trace:a.guidance_trace,current:Guidance.current(a.guidance_trace,packet,app,brain,q,a.draft_text)};}),reviewer_issues:Feedback.issues(app,brain),strategy_guidance_review:{packet:Guidance.guidance(brain,app,reading),trace:app.content.strategy_guidance_trace,current:Guidance.current(app.content.strategy_guidance_trace,Guidance.guidance(brain,app,reading),app,brain,null,Guidance.strategyText(app.content.strategy))}},
+          app: {...Feedback.visible(app,brain,ctx.role), content:{...Feedback.visible(app,brain,ctx.role).content,eligibility:C.eligibility(app.content.eligibility,C.authorizedFacts(brain,app.id)).map(r=>Eligibility.effective(r,brain,app.id))},writing_brief: W.brief(brain,app,reading),requirements_checklist:{...Requirements.diagnostics(reading),review_current:Requirements.issues(app,brain).length===0,entries:Requirements.entries(app,brain)},project_validation:{...Project.validate(app.content.project_model,app.content),...(ctx.role!=='OWNER'&&Project.hasRestrictedSources(app.content.project_model,brain)?{totals:null,restricted:true}:{})},proposal_analysis:Proposal.analyze(app,brain),ai_condition_review:Conditions.context(app,brain,reading),readiness:Readiness.evaluate(app,brain,reading),question_intake:(()=>{const k=Portals.forApp(app);return {...k,message:Portals.message(k.portal,k.template)};})(),portal_pack:Profile.pack(app,brain),guidance_reviews:app.answers.map(a=>{const q=app.questions.find(q=>q.id===a.question_id),packet=Guidance.guidance(brain,app,reading,q);return {question_id:a.question_id,packet,trace:a.guidance_trace,current:Guidance.current(a.guidance_trace,packet,app,brain,q,a.draft_text)};}),reviewer_issues:Feedback.issues(app,brain),strategy_guidance_review:{packet:Guidance.guidance(brain,app,reading),trace:app.content.strategy_guidance_trace,current:Guidance.current(app.content.strategy_guidance_trace,Guidance.guidance(brain,app,reading),app,brain,null,Guidance.strategyText(app.content.strategy))}},
           brain: repo.publicBrain(brain, ctx, app.id, app),
           snapshots: await repo.db.select("gf_snapshots", {
             org_id: "eq." + ctx.org_id,

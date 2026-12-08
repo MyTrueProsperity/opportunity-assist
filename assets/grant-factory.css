@@ -364,6 +364,22 @@
 .gf-intake-paths p { margin: 0 0 8px; }
 .gf-intake textarea { width: 100%; box-sizing: border-box; margin-bottom: 8px; font: inherit; padding: 10px; border: 1px solid #b9c9cd; border-radius: 6px; }
 .gf-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+/* Portal Profile and Portal pack (fix plan 2.2). Status is a word and a symbol. */
+.gf-portal-list { list-style: none; margin: 0; padding: 0; }
+.gf-portal-field { padding: 10px 0; border-top: 1px solid #e3eaec; display: grid; gap: 4px; }
+.gf-portal-field:first-child { border-top: 0; }
+.gf-portal-field.is-over { border-left: 4px dashed #8a6d1f; padding-left: 10px; }
+.gf-portal-head { display: flex; gap: 12px; align-items: baseline; justify-content: space-between; flex-wrap: wrap; }
+.gf-portal-value { white-space: pre-wrap; font-size: 1rem; }
+.gf-portal-status { font-size: 0.85rem; font-weight: 600; }
+.gf-portal-status.is-conflict, .gf-portal-status.is-needed { text-decoration: underline dotted; }
+.gf-portal-tools { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.gf-count { font-size: 0.82rem; color: #4b5f66; }
+.gf-count.is-over { font-weight: 700; color: #5c1f1f; }
+.gf-portal-entry { display: flex; gap: 8px; flex-wrap: wrap; }
+.gf-portal-entry input { flex: 1 1 260px; padding: 8px 10px; border: 1px solid #b9c9cd; border-radius: 6px; font: inherit; }
+.gf-portal-options { margin: 4px 0; padding-left: 1.2rem; }
+.gf-portal-options li { margin-bottom: 6px; }
 @media (max-width: 700px) {
   .gf-ready-item { grid-template-columns: 1fr; }
 }
