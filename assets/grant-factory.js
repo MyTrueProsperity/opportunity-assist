@@ -330,6 +330,7 @@
           ["start", "Start here"],
           ["applications", "Applications"],
           ["brain", "Organization Brain"],
+          ["core", "Core Proposal"],
           ["portal", "Portal Profile"],
           ["truth", "Truth Review · " + pending],
           ["programs", "Programs"],
@@ -402,6 +403,7 @@
       else if (s.tab === "applications") renderApplications(content);
       else if (["brain", "truth"].includes(s.tab)) renderBrain(content);
       else if (s.tab === "portal") renderPortalProfile(content);
+      else if (s.tab === "core") renderCoreProposal(content);
       else if (s.tab === "programs") renderPrograms(content);
       else if (s.tab === "research") renderResearch(content);
       else if (s.tab === "vault") renderVault(content);
@@ -412,6 +414,7 @@
           (b.onclick = () => {
             if (s.busy) return;
             s.tab = b.dataset.tab;
+            if (s.tab === "core") s.core = null;
             s.app = null;
             s.reviewDocument = null;
             render();
@@ -671,6 +674,38 @@
 
     function guidanceTraceView(q,ans){const r=s.app.guidance_reviews?.find(r=>r.question_id===q.id);if(!r?.packet.sources.length)return '';return '<details class="gf-card"><summary>How writing research was applied · '+esc(r.current&&r.trace?.reviewed?'Reviewed':'Needs review')+'</summary><p>Internal writing review; excluded from funder exports. Selecting a guide does not prove it was applied.</p>'+r.packet.sources.map(g=>{const a=r.trace?.assessments.find(a=>a.key===g.key);return '<h4>'+esc(g.record_id+' · '+g.title)+'</h4><p>'+esc(label(g.metadata.category))+' · '+esc(g.applicability)+'</p><blockquote>'+esc(g.guidance)+'</blockquote>'+((a?.compilation_passages||[]).map(p=>'<blockquote>'+esc(p.passage)+'</blockquote><p class="gf-meta">'+esc(p.locator)+(p.truncated?' · excerpt':'')+'</p>').join(''))+'<p>'+esc(g.locator)+' · '+esc(g.note)+'</p><p>'+esc(label(a?.status||'NEEDS_INPUT'))+': '+esc(a?.reason||'Assessment needed')+'</p>'+(a?.answer_quote?'<blockquote>'+esc(a.answer_quote)+'</blockquote>':'');}).join('')+btn('guide-review','Review guide application',q.id)+'</details>';}
     function showGuideReview(id){const strategy=id==='strategy',r=strategy?s.app.strategy_guidance_review:s.app.guidance_reviews.find(r=>r.question_id===id),a=strategy?{draft_text:s.app.content.strategy?.primary_case}:s.app.answers.find(a=>a.question_id===id);if(!a?.draft_text){message('Save an answer before reviewing guidance.');return;}dialog('Review guidance for this answer','<p>Explain the substantive change, not just a citation or stylistic improvement. An applied guide needs an exact passage from the saved answer. Use Needs input when its requirements are unmet, or explain why it does not apply.</p>'+r.packet.sources.map((g,i)=>{const old=r.trace?.assessments.find(a=>a.key===g.key);return '<details class="gf-card" open><summary>'+esc(g.record_id+' · '+g.title)+'</summary><blockquote>'+esc(g.guidance)+'</blockquote>'+((old?.compilation_passages||[]).map(p=>'<blockquote>'+esc(p.passage)+'</blockquote><p>'+esc(p.locator)+'</p>').join(''))+'<p>'+esc(g.note)+'</p>'+select('g'+i+'status','Assessment',['NEEDS_INPUT','APPLIED','NOT_APPLICABLE'],old?.status||'NEEDS_INPUT')+area('g'+i+'reason','Action or applicability reason',old?.reason)+area('g'+i+'quote','Exact answer passage showing the change',old?.answer_quote)+'</details>';}).join(''),async f=>mutate(strategy?'review_strategy_guidance':'review_guidance',{question_id:strategy?undefined:id,assessments:r.packet.sources.map((g,i)=>({key:g.key,status:f.get('g'+i+'status'),reason:f.get('g'+i+'reason'),answer_quote:f.get('g'+i+'quote')}))}));}
+    // Fix plan 2.1: the Core Proposal. Each section at three lengths, every
+    // sentence linked to the facts it uses, numbers no fact contains flagged.
+    const CORE_STATE={CURRENT:['✓','Current'],STALE:['●','Out of date: its facts changed'],NEEDS_INPUT:['○','Needs input'],MISSING:['–','Not written yet']};
+    const CORE_LENGTHS=[['short','About 100 words'],['medium','About 250 words'],['long','About 500 words']];
+    function coreText(l){
+      const num=new Map(l.evidence.map(e=>[e.id,e.n]));
+      return l.sentences.map(x=>esc(x.text)+(x.fact_ids.length?'<sup class="gf-cite">'+x.fact_ids.map(id=>'['+num.get(id)+']').join('')+'</sup>':'')+(x.unmatched_numbers.length?' <span class="gf-cite-check">Check: no cited fact contains '+esc(x.unmatched_numbers.join(', '))+'</span>':'')).join(' ');
+    }
+    function coreSection(sec,length){
+      const l=sec.lengths.find(x=>x.length===length)||{state:'MISSING'};const [mark,word]=CORE_STATE[l.state]||CORE_STATE.MISSING;
+      s.copy=s.copy||[];
+      const body=l.text?'<p class="gf-core-text">'+coreText(l)+'</p><div class="gf-portal-tools">'+copyBtn(l.text,sec.title)+'<span class="gf-count">'+(l.words??'')+' of about '+Math.round(l.limit/1.1)+' words</span>'+btn('core-section','Rewrite this length',l.question_id)+'</div>'+
+        '<details><summary>Sources ('+l.evidence.length+')</summary><ol class="gf-core-sources">'+l.evidence.map(e=>'<li>'+(e.planned?'<strong>Planned:</strong> ':'')+(e.research?'<strong>Research:</strong> ':'')+'<strong>'+esc(e.label)+'</strong>: '+esc(e.value)+(e.source?' <span class="gf-note">('+esc(e.source)+')</span>':'')+'</li>').join('')+'</ol></details>'
+        :(l.missing?.length?'<p class="gf-note">'+esc(l.missing.join(' '))+'</p>':'<p class="gf-note">Not written yet.</p>')+(l.question_id?btn('core-section','Write this length',l.question_id):'');
+      return '<section class="gf-card"><div class="gf-portal-head"><h3>'+esc(sec.title)+'</h3><span class="gf-portal-status is-'+String(l.state).toLowerCase()+'"><span aria-hidden="true">'+mark+'</span> '+word+'</span></div>'+body+'</section>';
+    }
+    function renderCoreProposal(el){
+      s.copy=[];
+      if(!s.core){
+        el.innerHTML='<div class="gf-card"><p>Opening the Core Proposal…</p></div>';
+        if(!s.coreLoading){s.coreLoading=true;api('core_proposal').then(r=>{s.core=r;s.coreLoading=false;render();}).catch(e=>{s.coreLoading=false;message(e.message,true);});}
+        return;
+      }
+      const c=s.core.core,length=s.coreLength||'medium',n=c.pending.length,p=s.coreProgress;
+      const action=p?'<button type="button" class="btn btn-primary" disabled>Writing '+p.done+' of '+p.total+'…</button>'
+        :n?btn('core-generate',c.counts.current||c.counts.stale?'Update '+n+' section'+(n===1?'':'s'):'Generate core proposal','',true):'';
+      el.innerHTML='<section class="gf-card"><h2>Core Proposal</h2><p>The sections most funders ask for, written once from your approved facts and research at three lengths. New applications start from the matching section and tailor it to the funder. When a fact changes, only the sections built on it are marked out of date.</p>'+
+        '<p><strong>'+c.counts.current+' of '+c.counts.total+'</strong> current'+(c.counts.stale?' · '+c.counts.stale+' out of date':'')+(c.counts.missing?' · '+c.counts.missing+' not written':'')+(c.counts.needs_input?' · '+c.counts.needs_input+' need input':'')+'.</p>'+
+        '<div class="gf-ready-actions">'+action+'<span class="gf-note">Writing uses your workspace’s AI allowance, one section at a time.</span></div>'+
+        '<div class="gf-core-lengths" role="group" aria-label="Length">'+CORE_LENGTHS.map(([id,label])=>'<button type="button" class="btn btn-sm'+(id===length?' btn-primary':' btn-ghost')+'" data-action="core-length" data-id="'+id+'" aria-pressed="'+(id===length)+'">'+label+'</button>').join('')+'</div></section>'+
+        c.sections.map(sec=>coreSection(sec,length)).join('');
+    }
     // Fix plan 2.2: the Portal Profile and the Portal pack. Values are copied
     // with one click; every value shows the fact it came from.
     function copyBtn(value,label){
@@ -1520,6 +1555,21 @@
             message(s.app.content.reconciliation_preview?'Source imported. Review the proposed repairs before applying them.':'Source check completed. Review the application source result.');
           });
           retryDialog.querySelector('[type="submit"]').textContent='Check source';
+        }else if(action==='core-length'){
+          s.coreLength=id;render();
+        }else if(action==='core-generate'||action==='core-section'){
+          const ids=action==='core-section'?[id]:[...s.core.core.pending];let failed=0;
+          s.coreProgress={done:0,total:ids.length};render();
+          try{
+            for(const qid of ids){
+              try{s.core=await api('core_proposal_section',{question_id:qid,revision:s.core.app.revision});}
+              catch(e){failed++;if(e.status===409)s.core=await api('core_proposal');}
+              s.coreProgress={done:s.coreProgress.done+1,total:ids.length};render();
+            }
+          }finally{s.coreProgress=null;}
+          render();
+          const c=s.core.core;
+          message(failed?failed+' section'+(failed===1?'':'s')+' could not be written. Try again.':c.counts.needs_input?'Done. '+c.counts.needs_input+' section'+(c.counts.needs_input===1?' needs':'s need')+' more approved facts.':'Core Proposal is up to date.',!!failed);
         }else if(action==='copy-value'){
           const value=(s.copy||[])[Number(id)];
           if(value==null)throw Error('Nothing to copy.');

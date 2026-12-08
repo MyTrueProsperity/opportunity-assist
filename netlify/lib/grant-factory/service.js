@@ -16,7 +16,7 @@ const Guidance = require("./writing-guidance");
 const History = require("./funder-history");
 const Conditions=require("./ai-conditions"),Feedback=require("./reviewer-register");
 const Readiness=require("./readiness"),Standard=require("./standard-questions"),Portals=require("./portals"),Intake=require("./question-intake");
-const Giving=require("./funder-giving"),Amount=require("./request-amount"),Profile=require("./portal-profile");
+const Giving=require("./funder-giving"),Amount=require("./request-amount"),Profile=require("./portal-profile"),Core=require("./core-proposal");
 const Requirements=require("./requirements"), Project=require("./project-model"), Proposal=require("./proposal-review"), Attachment=require("./attachment-review"), Eligibility=require("./eligibility");
 const { researchRules } = R;
 const { exportPackage } = require("./export");
@@ -247,6 +247,12 @@ function service(repo, ai, { dispatch = null, applicationFetch = null, givingLoa
       if (meta) Object.assign(meta, { model: r.model || null, usage: r.usage || {} });
       return r;
     });
+  // The workspace's Core Proposal record, or null (fix plan 2.1).
+  async function coreProposal(ctx){
+    if(typeof repo.listApps!=='function')return null;
+    const row=(await repo.listApps(ctx,{includeCore:true})).find(a=>a.kind===Core.KIND&&!a.deleted_at);
+    return row?repo.app(ctx,row.id):null;
+  }
   async function existingApplication(ctx,appId){
     try{const app=await repo.app(ctx,appId);if(app.content.deleted_at)C.fail('This application is in Deleted applications. Restore it there before continuing.',409);return app;}
     catch(e){if(e.status===404)return null;throw e;}
@@ -316,11 +322,20 @@ function service(repo, ai, { dispatch = null, applicationFetch = null, givingLoa
         const reading = await G.load(repo,ctx,brain,app);
         const selected = W.select(q,brain,app);
         const evidence = selected.evidence;
+        const core = Core.isCore(app);
+        // A funder answer starts from the matching current Core Proposal
+        // section (fix plan 2.1); its evidence joins the selection so every
+        // reused claim stays citable.
+        const coreSection = core ? null : Core.match(q, await coreProposal(ctx), brain, app);
+        if (coreSection) {
+          const allowed = new Map(C.authorizedFacts(brain, app.id).map((f) => [f.id, f]));
+          for (const id of coreSection.evidence_ids) if (allowed.has(id) && !evidence.some((f) => f.id === id) && evidence.length < 24) evidence.push(allowed.get(id));
+        }
         const questionPlan = W.plan(q,selected,app);
         const writingGuidance=await Guidance.load(repo,ctx,brain,app,reading,q);
         let generatedByAI=false;
         let result = preliminary ? First.direct(q,brain,app) : null;
-        if (!result && preliminary && (q.question_type !== "NARRATIVE" || First.requiresDecision(q) || !app.content.primary_program_id))
+        if (!result && preliminary && !core && (q.question_type !== "NARRATIVE" || First.requiresDecision(q) || !app.content.primary_program_id))
           result={status:"NEEDS_USER_INPUT",answer:"",evidence_ids:[],warnings:[],missing_information:[First.needsInput(q,app)]};
         if (!result && !evidence.length)
           result = {
@@ -334,7 +349,8 @@ function service(repo, ai, { dispatch = null, applicationFetch = null, givingLoa
             warnings: [],
           };
         else if (!result){
-          Conditions.gate(app,brain,reading);Conditions.record(app,brain,reading);generatedByAI=true;
+          // The Core Proposal answers no funder, so no funder AI rules govern it.
+          if(!core){Conditions.gate(app,brain,reading);Conditions.record(app,brain,reading);}generatedByAI=true;
           result = await call(ctx, "write", {
             question: q,
             evidence,
@@ -353,6 +369,8 @@ function service(repo, ai, { dispatch = null, applicationFetch = null, givingLoa
             project_model: Project.context(app.content.project_model,brain),
             proposal_context: Proposal.context(app,q.id),
             funder_history: History.context(app.content.funder_history),
+            core_proposal_section: coreSection ? { title: coreSection.title, length: coreSection.length, text: coreSection.text, evidence_ids: coreSection.evidence_ids, reviewed_by_person: coreSection.reviewed } : undefined,
+            core_proposal: core ? { section: q.question_category, length: q.core_length, instruction: "Write this reusable Core Proposal section for no particular funder. Use only the supplied evidence; describe planned work as planned." } : undefined,
           });
         }
         checkEvidenceIds(result.evidence_ids, !generatedByAI&&result.method==="APPROVED_FIELD_COPY" ? C.authorizedFacts(brain,app.id) : evidence);
@@ -368,11 +386,13 @@ function service(repo, ai, { dispatch = null, applicationFetch = null, givingLoa
           generation_version: (existing?.generation_version || 0) + 1,
           generated_at: C.now(),
           ...(preliminary?{first_draft_signature:First.signature(q,brain,app),first_draft:true,draft_method:result.method||"GROUNDED_NARRATIVE"}:{}),
-          warnings: [...result.warnings,...reading.warnings,...writingReview.issues.map(i=>i.message)],
+          warnings: [...result.warnings,...(core?[]:reading.warnings),...writingReview.issues.map(i=>i.message),...(coreSection&&generatedByAI?['Started from the Core Proposal section “'+coreSection.title+'” ('+coreSection.length+')'+(coreSection.reviewed?'':', which no one has reviewed yet')+'. Check that it fits this funder.']:[])],
           writing_review: writingReview,
           ai_generated:generatedByAI&&!!result.answer,
           guidance_trace:Guidance.assess(writingGuidance,app,brain,q,result.answer||"",result.guidance_assessments||[]),
           writing_plan: {version:W.VERSION,purpose:questionPlan.purpose,evidence_selection:selected.selection,grant_input_hash:reading.input_hash},
+          ...(core ? { core_signature: Core.signature(q, brain, app) } : {}),
+          ...(coreSection ? { core_section: { key: coreSection.key, length: coreSection.length, question_id: coreSection.question_id } } : {}),
           counts: C.limits.counts(result.answer),
           audit: null,
         };
@@ -766,6 +786,30 @@ function service(repo, ai, { dispatch = null, applicationFetch = null, givingLoa
           p_voice: C.str(body.voice, 3000),
         });
         return { saved: true };
+      }
+      // Core Proposal (fix plan 2.1): open (creating it the first time) and
+      // write one section at one length per call, so a page can show progress.
+      if (action === "core_proposal") {
+        let app = await coreProposal(ctx);
+        if (!app) {
+          const created = Core.create(brain);
+          app = { id: Core.idFor(ctx.org_id), org_id: ctx.org_id, revision: 0,
+            content: { ...created.content, created_by: ctx.user_id, created_at: C.now() }, questions: created.questions, answers: [] };
+          app = await saveNewApplication(ctx, app, brain, "CORE_PROPOSAL_CREATED");
+        } else if (Core.sync(app, brain)) {
+          await repo.save(ctx, app, brain, "CORE_PROPOSAL_SYNCED");
+        }
+        return { app: Feedback.visible(app, brain, ctx.role), core: Core.view(app, brain) };
+      }
+      if (action === "core_proposal_section") {
+        const app = await coreProposal(ctx);
+        if (!app) C.fail("Open the Core Proposal first.", 404);
+        checkRevision(body, app);
+        const q = app.questions.find((x) => x.id === body.question_id);
+        if (!q) C.fail("Core Proposal section not found.", 404);
+        await draftQuestion(ctx, brain, app, q, app.answers.find((a) => a.question_id === q.id), true);
+        await repo.save(ctx, app, brain, "CORE_PROPOSAL_SECTION");
+        return { app: Feedback.visible(app, brain, ctx.role), core: Core.view(app, brain) };
       }
       // Portal Profile (fix plan 2.2): type a missing value, or pick between
       // two approved facts that disagree.

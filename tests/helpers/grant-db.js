@@ -270,10 +270,10 @@ async function createTestRepo() {
     await db.patch("gf_ai_runs", { id: "eq." + run }, { status: "COMPLETE" });
     return result.data;
   };
-  repo.listApps = async (ctx) =>
-    (await db.select("gf_applications", { org_id: "eq." + ctx.org_id })).map(
-      flatten,
-    );
+  repo.listApps = async (ctx, { includeCore = false } = {}) =>
+    (await db.select("gf_applications", { org_id: "eq." + ctx.org_id }))
+      .map(flatten)
+      .filter((a) => includeCore || a.kind !== "CORE_PROPOSAL");
   repo.context = async (event, requestedOrg) => {
     if (event.headers?.authorization !== "Bearer test")
       throw Object.assign(Error("Sign in"), { status: 401 });

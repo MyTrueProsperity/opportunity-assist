@@ -290,9 +290,12 @@ function repository(env = process.env, fetcher = fetch, db = createDb(env, fetch
       }) : [];
       return { ...item, opportunity, funding_program, funding_cycle };
     },
-    async listApps(ctx) {
+    // The workspace's Core Proposal (fix plan 2.1) is stored as an application
+    // record but is never listed as one.
+    async listApps(ctx, { includeCore = false } = {}) {
       return (await db.all("gf_applications", { org_id: "eq." + ctx.org_id }))
         .map(flatten)
+        .filter((a) => includeCore || a.kind !== "CORE_PROPOSAL")
         .sort((a, b) => new Date(b.updated_at)-new Date(a.updated_at));
     },
     async canCollectSources(ctx){

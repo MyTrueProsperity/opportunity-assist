@@ -59,7 +59,8 @@ const ANGLES={
 const factText=f=>JSON.stringify([f.fact_key,f.display_name,f.category,f.value,f.tags]).toLowerCase();
 const actual=f=>!['PROJECTED','DRAFT'].includes(f.verification_status)&&!['PLANNED','PROJECTED','PROPOSED'].includes(f.temporal_context)&&!/\b(?:will|would|plans? to|planned|proposed|projected|expects? to|anticipated|anticipates?|targets?|intends? to)\b/i.test(f.value||'');
 function select(q,brain,app,authorized){
-  const purpose=kind(q),roles=PURPOSE[purpose],ids=new Set([app.content.primary_program_id,...(app.content.secondary_program_ids||[])].filter(Boolean));
+  // A question tied to one program (a Core Proposal program section) draws on that program alone.
+  const purpose=kind(q),roles=PURPOSE[purpose],ids=new Set((q.program_id?[q.program_id]:[app.content.primary_program_id,...(app.content.secondary_program_ids||[])]).filter(Boolean));
   const allowRelated=['past_results','capacity','scalability'].includes(purpose);
   const all=(authorized||C.authorizedFacts(brain,app.id)).filter(f=>(!f.org_id||f.org_id===app.org_id)&&!Guidance.isGuide(f.research));
   const terms=SE.terms([q.question_text,q.question_category,q.rubric_text].join(' '));
@@ -68,6 +69,10 @@ function select(q,brain,app,authorized){
     const roleHits=roles.filter(role=>ROLES[role].test(text));
     const direct=f.program_id&&ids.has(f.program_id);
     let score=hits*3+roleHits.reduce((n,r)=>n+Math.max(2,12-roles.indexOf(r)*3),0)+(direct?8:0);
+    // Core Proposal sections rank facts on their own topic first; an
+    // organization-wide section gives no extra weight to program facts.
+    if(q.core_terms){const title=[f.fact_key,f.display_name,f.category].join(' ').toLowerCase().replace(/_/g,' ');
+      score+=q.core_terms.some(t=>title.includes(t))?40:q.core_terms.some(t=>text.includes(t))?10:0;if(!q.program_id&&direct)score-=8;}
     if(f.research)score-=5;if(purpose==='past_results'&&actual(f)&&ROLES.results.test(text)&&!f.research)score+=18;
     return {f,score,roles:roleHits,scope:!f.program_id?'ORGANIZATION':direct?'SELECTED_PROGRAM':'RELATED_PROGRAM_HISTORY'};
   }).filter(x=>x.score>0).sort((a,b)=>b.score-a.score||String(a.f.id).localeCompare(String(b.f.id)));
