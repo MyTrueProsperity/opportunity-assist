@@ -380,6 +380,14 @@
 .gf-portal-entry input { flex: 1 1 260px; padding: 8px 10px; border: 1px solid #b9c9cd; border-radius: 6px; font: inherit; }
 .gf-portal-options { margin: 4px 0; padding-left: 1.2rem; }
 .gf-portal-options li { margin-bottom: 6px; }
+/* Core Proposal (fix plan 2.1). */
+.gf-core-lengths { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
+.gf-core-text { line-height: 1.6; }
+.gf-cite { font-size: 0.72rem; margin-left: 1px; color: #203c48; }
+.gf-cite-check { font-size: 0.82rem; font-weight: 600; text-decoration: underline dotted; }
+.gf-core-sources { margin: 6px 0 0; padding-left: 1.4rem; }
+.gf-core-sources li { margin-bottom: 4px; }
+.gf-portal-status.is-stale { text-decoration: underline dashed; }
 @media (max-width: 700px) {
   .gf-ready-item { grid-template-columns: 1fr; }
 }
