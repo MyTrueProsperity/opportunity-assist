@@ -435,3 +435,27 @@
 .gf-link-row > p { margin: 4px 0 8px; }
 .gf-program-check h3 { margin-top: 0; }
 .gf-program-check .btn { margin-right: 8px; }
+/* Truth Review: decisions, legal name history, sorted queue, bulk review (fix plan 3.2) */
+.gf-decisions { border-left: 4px dashed #8a6d1f; }
+.gf-decision { border-top: 1px solid #e3eaec; padding: 12px 0 4px; }
+.gf-decision h4 { margin: 0 0 6px; }
+.gf-decision ul { margin: 4px 0 10px; padding-left: 20px; }
+.gf-decision li ul { margin: 2px 0 6px; }
+.gf-queue-tools { display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; margin: 4px 0 8px; }
+.gf-queue-tools .gf-note { margin: 0; flex: 1 1 320px; }
+.gf-queue-tier { margin: 18px 0 4px; font-size: 0.95rem; text-transform: uppercase; letter-spacing: 0.04em; color: #3d5b64; }
+.gf-queue-why { margin: 6px 0; font-size: 0.9rem; }
+.gf-suggest { white-space: nowrap; }
+.gf-dialog.gf-dialog-wide { width: min(1200px, calc(100vw - 40px)); }
+.gf-bulk { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; align-items: start; }
+.gf-bulk-list { display: grid; gap: 10px; }
+.gf-bulk-row { border: 1px solid #d5e0e3; border-radius: 6px; padding: 10px 12px; }
+.gf-bulk-row.is-current { border: 2px solid #203c48; }
+.gf-bulk-row p { margin: 4px 0; }
+.gf-bulk-controls { display: flex; gap: 10px; align-items: end; flex-wrap: wrap; }
+.gf-bulk-controls label { flex: 1 1 200px; }
+.gf-bulk-source { position: sticky; top: 0; border: 1px solid #d5e0e3; border-radius: 6px; padding: 12px 14px; background: #fbfcfc; max-height: 70vh; overflow: auto; }
+.gf-bulk-source blockquote { margin: 8px 0; padding-left: 12px; border-left: 3px solid #8aa3aa; }
+.gf-bulk-text { white-space: pre-wrap; font-size: 0.92rem; line-height: 1.5; }
+.gf-bulk-text mark { background: #fff1b8; color: inherit; padding: 0 2px; text-decoration: underline; text-decoration-thickness: 2px; }
+@media (max-width: 760px) { .gf-bulk { grid-template-columns: 1fr; } .gf-bulk-source { position: static; max-height: none; } }

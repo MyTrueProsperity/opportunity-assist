@@ -336,7 +336,7 @@
       if (session !== s || !main.isConnected) return;
       const d = s.data,
         b = d.brain;
-      const pending = b.facts.filter(f => !f.research && !allowed(f) && !f.internal_only && !["INTERNAL_ONLY", "SUPERSEDED"].includes(f.verification_status)).length;
+      const pending = d.fact_review ? d.fact_review.queue.length : b.facts.filter(f => !f.research && !allowed(f) && !f.internal_only && !["INTERNAL_ONLY", "SUPERSEDED"].includes(f.verification_status)).length;
       main.innerHTML =
         '<section class="gf"><header class="gf-head"><div><div class="gf-eyebrow">Opportunity Assist / Grant applications</div><h1>Grant Factory</h1><p class="gf-sub">Build persuasive applications from the funder’s requirements and your organization’s documented strengths.</p></div><div>' +
         '<label>Organization<select id="gf-workspace" aria-label="Grant Factory organization">' +
@@ -523,6 +523,60 @@
             btn("new", "Create your first application", "", true) +
             "</div>")+(deleted.length?'<details class="gf-card"><summary>Deleted applications ('+deleted.length+')</summary><p>These workspaces are hidden from active applications. Their answers, original documents and history are retained. Restoring keeps the same workspace.</p>'+deleted.map(a=>'<p><strong>'+esc(a.grant_program_name)+'</strong> · Deleted '+esc(a.deleted_at)+(s.data.role==='OWNER'?btn('restore-application','Restore application',a.id):'<span>Executive access is required to restore.</span>')+'</p>').join('')+'</details>':'');
     }
+    // Fix plan 3.2: one decision card per conflict, the legal name history,
+    // and a queue sorted by what blocks an application. Marks and words, not
+    // colors, carry each state.
+    const SUGGEST_MARK = { approve: "✓", planned: "◇", private: "◆" };
+    const lowerLabel = (l) => (/^[A-Z0-9]{2,}\b/.test(l) ? l : l.charAt(0).toLowerCase() + l.slice(1));
+    const ROLE_WORD = { CURRENT: "labeled current", PROPOSED: "labeled proposed", FORMER: "labeled former" };
+    const statusWord = (f) => (f.internal_only ? "Internal Only" : label(f.status || f.verification_status).toLowerCase().replace(/^./, (c) => c.toUpperCase()));
+    function factSource(f) {
+      return [f.document_title || f.source_reference || "No source", f.source_locator].filter(Boolean).join(" · ");
+    }
+    function decisionCards() {
+      const r = s.data.fact_review;
+      if (!r?.conflicts?.length || s.reviewDocument) return "";
+      const owner = s.data.role === "OWNER";
+      return '<section class="gf-card gf-decisions" aria-labelledby="gf-decisions-title"><h3 id="gf-decisions-title">Decisions needed · ' + r.conflicts.length + '</h3><p class="gf-note">Each card holds facts that say different things about the same item. Pick what is true now. Nothing is deleted; replaced facts keep their history.</p>' +
+        r.conflicts.map((g) => '<article class="gf-decision"><h4>' + esc(g.label) + ": which is right?</h4><ul>" +
+          g.values.map((v) => '<li><strong>' + esc(v.value) + '</strong> <span class="gf-meta">' + esc(ROLE_WORD[v.role] || "") + "</span><ul>" +
+            v.facts.map((f) => '<li class="gf-meta">' + esc(f.display_name) + " · " + esc(statusWord(f)) + " · " + esc(factSource(f)) + "</li>").join("") + "</ul></li>").join("") +
+          "</ul>" + (owner ? btn("decide-subject", "Decide", g.subject, true) : '<p class="gf-note">An owner makes this decision.</p>') + "</article>").join("") +
+        "</section>";
+    }
+    function nameHistoryCard() {
+      const r = s.data.fact_review, h = r?.name_history;
+      if (s.reviewDocument || (!h && s.data.role !== "OWNER")) return "";
+      return '<section class="gf-card gf-name-history"><div class="gf-row"><h3>Legal name history</h3>' + (s.data.role === "OWNER" ? btn("name-history", h ? "Edit" : "Record legal name history") : "") + "</div>" +
+        (h ? "<p>" + esc(h.value) + "</p>" : '<p class="gf-note">If the organization changed its legal name, record the current name, former names, the effective date and whether the IRS has accepted the change. Portals and drafts use it.</p>') + "</section>";
+    }
+    const queued = (title) => s.tab === "truth" && title === "Needs your attention" && !!s.data.fact_review;
+    function queueItems(facts) { const ids = new Set(facts.map((f) => f.id)); return (s.data.fact_review?.queue || []).filter((x) => ids.has(x.id)); }
+    function reviewQueue(facts) {
+      const r = s.data.fact_review, byId = new Map(facts.map((f) => [f.id, f]));
+      const items = queueItems(facts);
+      if (!items.length) return "";
+      const owner = s.data.role === "OWNER";
+      let tier = 0;
+      return '<div class="gf-queue-tools"><p class="gf-note">Sorted by what blocks an application: eligibility basics first. ' + (r.counts.ready_pending ? r.counts.ready_pending + " marked ✓ Ready pending your OK." : "") + "</p>" +
+        (owner ? btn("bulk-review", "Review in bulk, with sources side by side", "", true) : "") + "</div>" +
+        items.map((x) => {
+          const f = byId.get(x.id);
+          const head = x.tier !== tier ? ((tier = x.tier), '<h4 class="gf-queue-tier">' + esc(r.tiers[x.tier] || "") + "</h4>") : "";
+          const tag = x.conflict ? '<p class="gf-queue-why"><strong>Needs a decision:</strong> ' + esc(x.conflict) + " has facts that disagree. Use the decision card above.</p>"
+            : '<p class="gf-queue-why">' + esc(x.reason) + (x.suggestion ? ' <strong class="gf-suggest">' + SUGGEST_MARK[x.suggestion.decision] + " " + esc(x.suggestion.label) + "</strong> " + esc(x.suggestion.reason) : "") + "</p>";
+          return head + factRow(f, tag);
+        }).join("");
+    }
+    function factRow(f, extra = "") {
+      return '<div class="gf-list-row" data-search="' + esc(JSON.stringify(f).toLowerCase()) + '"><div class="gf-row"><button type="button" class="link" data-action="fact" data-id="' + f.id + '">' + esc(f.display_name) + "</button>" +
+        pill(f.verification_status) + (allowed(f) ? '<span class="gf-meta">Ready for drafting</span>' : '<span class="gf-meta">Not available to drafts yet</span>') +
+        "</div><p>" + esc(f.value || "Information needed") + '</p><div class="gf-meta">' + esc(f.source_reference || "No source linked") + " · " + esc(f.source_locator || "No locator") +
+        (f.application_id ? " · Application-specific" : "") +
+        (f.program_id ? " · Program: " + esc(s.data.brain.programs.find((p) => p.id === f.program_id)?.name || "Unknown") : "") +
+        (periodText(f) ? " · Period: " + esc(periodText(f)) : "") + "</div>" + extra +
+        (!allowed(f) ? '<p class="gf-note">' + esc((f.draft_blockers || []).join(" ")) + "</p>" : "") + btn("review-fact", "Review this fact", f.id) + "</div>";
+    }
     function renderBrain(el) {
       let facts = s.data.brain.facts.filter(f => !f.research);
       if (s.reviewDocument) facts = facts.filter(f => f.source_document_id === s.reviewDocument);
@@ -574,14 +628,14 @@
         (s.data.role === "OWNER" ? btn("voice", "Writing voice") + btn("ai-policy", "AI policy") + btn("search-profile", "Review search profile") : "") + btn("foundation-matches", "Find matching foundations") +
         '</div>' + (s.reviewDocument ? '<p>Showing facts from one document. ' + btn('go-truth', 'Show all facts') + '</p>' : '') + '<input id="gf-search" class="gf-search" aria-label="Search organization facts" placeholder="Search enrollment, John Doe, theater, board…" value="' +
         esc(s.query) +
-        '">' +
+        '">' + (s.tab === "truth" ? decisionCards() + nameHistoryCard() : "") +
         visibleGroups
           .map(
             ([title, test]) =>
               '<details class="gf-card" ' + (title === "Needs your attention" || s.tab === "brain" ? 'open' : '') + '><summary><strong>' +
               title +
-              ' · ' + facts.filter(test).length + "</strong></summary>" +
-              facts
+              ' · ' + (queued(title) ? queueItems(facts).length : facts.filter(test).length) + "</strong></summary>" +
+              (queued(title) ? reviewQueue(facts) : facts
                 .filter(test)
                 .map(
                   (f) =>
@@ -605,8 +659,8 @@
                     (periodText(f) ? " · Period: " + esc(periodText(f)) : "") +
                     '</div>' + (!allowed(f) ? '<p class="gf-note">' + esc((f.draft_blockers || []).join(' ')) + '</p>' : '') + btn('review-fact', 'Review this fact', f.id) + '</div>',
                 )
-                .join("") +
-              (facts.filter(test).length
+                .join("")) +
+              ((queued(title) ? queueItems(facts).length : facts.filter(test).length)
                 ? ""
                 : '<p class="gf-note">No items in this group.</p>') +
               "</details>",
@@ -1656,10 +1710,13 @@
         } else if (action === 'review-fact') {
           const fact = s.data.brain.facts.find(f => f.id === id);
           const source = s.data.brain.documents.find(d => d.id === fact.source_document_id);
+          // OA's suggested decision is the default (fix plan 3.2); a suggestion never approves anything by itself.
+          const waiting = s.data.fact_review?.queue?.find((x) => x.id === fact.id);
+          const suggestion = waiting && !waiting.conflict ? waiting.suggestion : null;
           // A result can name its program and period here (fix plan 3.1).
           const isResultFact = (s.data.program_check?.result_ids || []).includes(fact.id);
           const linkFields = isResultFact ? select('program', 'Program that produced this result', programs(), fact.program_id || '') + '<div class="two">' + field('period_start', 'Period start (' + PERIOD_HINT + ')', fact.period_start || '') + field('period_end', 'Period end', fact.period_end || '') + '</div>' : '';
-          const modal = dialog('Review a fact for grant writing', '<h3>' + esc(fact.display_name) + '</h3><p class="gf-note">Check the meaning, dates and source. Only approve what you can stand behind. A planned program is not an achieved outcome.</p>' + area('value', 'Fact to use', fact.value) + linkFields + '<div class="gf-source"><strong>' + esc(fact.source_reference || 'Source not provided') + ' · ' + esc(fact.source_locator || '') + '</strong><p>' + esc(fact.source_quote || 'No document quote is attached. Use the full fact editor if this needs a document source.') + '</p></div>' + (fact.draft_blockers || []).map(r => '<p class="gf-note">' + esc(r) + '</p>').join('') + select('decision', 'What should happen to this fact?', [['later', 'Leave for later'], ['approve', 'Approve for grant writing'], ['planned', 'Approve as a plan / projection'], ['private', 'Keep internal only']], 'later') + (source && !source.external_use_allowed && source.sensitivity_level !== 'RESTRICTED' ? check('approve_source', 'I reviewed this source and approve it for grant use and attachments. The vault file stays private.') : '') + (fact.conflict_ids?.length ? check('resolve_conflict', 'I checked the conflicting facts and explained the resolution below.', fact.conflict_resolution?.resolved) : '') + area('notes', 'Review notes (optional unless resolving a conflict)', fact.notes) + check('reviewed', 'I checked this fact and its source.') + '<p>' + btn('advanced-fact', 'Open full fact editor', id) + '</p>', async values => {
+          const modal = dialog('Review a fact for grant writing', '<h3>' + esc(fact.display_name) + '</h3><p class="gf-note">Check the meaning, dates and source. Only approve what you can stand behind. A planned program is not an achieved outcome.</p>' + area('value', 'Fact to use', fact.value) + linkFields + '<div class="gf-source"><strong>' + esc(fact.source_reference || 'Source not provided') + ' · ' + esc(fact.source_locator || '') + '</strong><p>' + esc(fact.source_quote || 'No document quote is attached. Use the full fact editor if this needs a document source.') + '</p></div>' + (fact.draft_blockers || []).map(r => '<p class="gf-note">' + esc(r) + '</p>').join('') + (suggestion ? '<p class="gf-queue-why"><strong class="gf-suggest">' + SUGGEST_MARK[suggestion.decision] + ' ' + esc(suggestion.label) + '</strong> ' + esc(suggestion.reason) + ' Change the choice below if it is not right.</p>' : '') + select('decision', 'What should happen to this fact?', [['later', 'Leave for later'], ['approve', 'Approve for grant writing'], ['planned', 'Approve as a plan / projection'], ['private', 'Keep internal only']], suggestion?.decision || 'later') + (source && !source.external_use_allowed && source.sensitivity_level !== 'RESTRICTED' ? check('approve_source', 'I reviewed this source and approve it for grant use and attachments. The vault file stays private.') : '') + (fact.conflict_ids?.length ? check('resolve_conflict', 'I checked the conflicting facts and explained the resolution below.', fact.conflict_resolution?.resolved) : '') + area('notes', 'Review notes (optional unless resolving a conflict)', fact.notes) + check('reviewed', 'I checked this fact and its source.') + '<p>' + btn('advanced-fact', 'Open full fact editor', id) + '</p>', async values => {
             const decision = values.get('decision');
             if (decision === 'later') return;
             if (s.data.role !== 'OWNER') throw Error('An organization owner must approve facts for grant use. You can propose changes in the full fact editor.');
@@ -1866,6 +1923,102 @@
               });
             },
           );
+        } else if (action === "decide-subject" || action === "name-history") {
+          const r = s.data.fact_review;
+          const g = action === "name-history" ? r?.legal_name : r?.conflicts.find((x) => x.subject === id);
+          if (!g) { message("This decision is no longer needed. The facts may have changed; the page has the latest.", true); return; }
+          const name = g.subject === "legal_name", h = r.name_history || {};
+          const roles = (v) => (name ? [["FORMER", "A former name"]] : []).concat([["PROPOSED", "Proposed, not in effect yet"], ["WRONG", "Wrong or outdated"]]);
+          const guess = (v) => (v.role === "FORMER" ? "FORMER" : v.role === "PROPOSED" ? "PROPOSED" : name ? "FORMER" : "WRONG");
+          const current = g.suggested_current || g.values.find((v) => v.role === "CURRENT" && name && h.current_legal_name && v.value === h.current_legal_name)?.key || "";
+          const key = (v) => String(v || "").toLowerCase().replace(/[.,;:'’"()]/g, "").replace(/\s+/g, " ").trim();
+          dialog(
+            name ? "Legal name: what is true now?" : g.label + ": which is right?",
+            '<p>Choose the current ' + esc(lowerLabel(g.label)) + ', then say what each other value is. Nothing is deleted; replaced facts keep their history.</p>' +
+              g.values.map((v) => '<fieldset class="gf-status-row"><legend>' + esc(v.value) + '</legend><label class="gf-check"><input type="radio" name="current" value="' + esc(v.key) + '"' + (v.key === current ? " checked" : "") + '>This is the current ' + esc(lowerLabel(g.label)) + "</label>" +
+                select("role:" + v.key, "If not, it is", roles(v), guess(v)) +
+                "<ul>" + v.facts.map((f) => '<li class="gf-meta">' + esc(f.display_name) + " · " + esc(statusWord(f)) + " · " + esc(factSource(f)) + (f.source_quote ? ": “" + esc(f.source_quote.slice(0, 220)) + "”" : "") + "</li>").join("") + "</ul></fieldset>").join("") +
+              (name ? field("current_new", g.values.length ? "Or type the current legal name if it is not listed" : "Current legal name", "") +
+                area("former_new", "Former legal names not listed above (one per line)", "") +
+                '<div class="two">' + field("effective_date", "Date the current name took effect", h.effective_date || "", "date") +
+                select("irs_accepted", "Has the IRS accepted the name change?", [["UNKNOWN", "Not sure"], ["YES", "Yes"], ["NO", "Not yet"]], h.irs_accepted || "UNKNOWN") + "</div>" +
+                field("irs_accepted_date", "Date the IRS accepted it (optional)", h.irs_accepted_date || "", "date") +
+                check("share_former", "Share former names in applications that ask for them", true) : "") +
+              area("notes", "Notes (optional)", ""),
+            async (v) => {
+              const typed = name ? String(v.get("current_new") || "").trim() : "";
+              const picked = g.values.find((x) => x.key === v.get("current"));
+              const chosen = typed || picked?.value;
+              if (!chosen) throw Error("Choose the current " + lowerLabel(g.label) + (name ? " or type it." : "."));
+              const chosenKey = typed ? key(typed) : picked.key;
+              const others = g.values.filter((x) => x.key !== chosenKey).map((x) => ({ value: x.value, role: v.get("role:" + x.key) }));
+              if (name) for (const line of String(v.get("former_new") || "").split(/\n+/).map((x) => x.trim()).filter(Boolean))
+                if (key(line) !== chosenKey && !others.some((o) => key(o.value) === key(line))) others.push({ value: line, role: "FORMER" });
+              await mutate("resolve_fact_subject", {
+                brain_revision: s.data.brain.revision, subject: g.subject, facts: g.values.flatMap((x) => x.facts.map((f) => ({ id: f.id, revision: f.revision }))),
+                current: chosen, others, notes: v.get("notes"), share_former: name ? v.has("share_former") : undefined,
+                name_change: name ? { effective_date: v.get("effective_date") || null, irs_accepted: v.get("irs_accepted"), irs_accepted_date: v.get("irs_accepted_date") || null } : undefined,
+              });
+              message(g.label + " saved. " + (name ? "The Portal Profile and drafts now use the current legal name, with former names where a form asks." : "The other values are kept in history."));
+            },
+          );
+        } else if (action === "bulk-review") {
+          const r = s.data.fact_review, facts = new Map(s.data.brain.facts.map((f) => [f.id, f]));
+          const items = (r?.queue || []).filter((x) => !x.conflict && facts.has(x.id)).slice(0, 60);
+          if (!items.length) { message("Nothing is waiting for a bulk decision. Facts in a decision card are decided there."); return; }
+          const docs = new Map(s.data.brain.documents.map((d) => [d.id, d]));
+          const sources = [...new Set(items.map((x) => facts.get(x.id).source_document_id).filter(Boolean))].map((id) => docs.get(id))
+            .filter((d) => d && !d.external_use_allowed && d.sensitivity_level !== "RESTRICTED" && d.extraction_status === "COMPLETE" && d.status === "AVAILABLE");
+          const decisionRows = [["approve", "Approve for grant writing"], ["planned", "Approve as a plan"], ["private", "Keep internal only"]];
+          const modal = dialog(
+            "Review in bulk",
+            '<p>Check each fact against its source on the right, then approve the ones you can stand behind. Facts marked ✓ are ready pending your OK and are selected for you. Nothing is approved until you save.</p>' +
+              '<div class="gf-bulk"><div class="gf-bulk-list">' +
+              items.map((x) => {
+                const f = facts.get(x.id), pre = x.suggestion?.decision === "approve";
+                return '<div class="gf-bulk-row" data-fact="' + esc(f.id) + '"><label class="gf-check"><input type="checkbox" name="pick:' + esc(f.id) + '"' + (pre ? " checked" : "") + ">" + esc(f.display_name) + "</label>" +
+                  "<p>" + esc(String(f.value || "").slice(0, 400)) + '</p><p class="gf-meta">' + esc(x.reason) + (x.suggestion ? " " + SUGGEST_MARK[x.suggestion.decision] + " " + esc(x.suggestion.label) : "") + "</p>" +
+                  '<div class="gf-bulk-controls">' + select("decision:" + f.id, "Decision", decisionRows, x.suggestion?.decision || "approve") +
+                  '<button type="button" class="btn btn-ghost btn-sm" data-source="' + esc(f.id) + '">Show source</button></div></div>';
+              }).join("") +
+              '</div><aside class="gf-bulk-source" aria-live="polite" aria-label="Source preview"><p class="gf-note">Choose Show source to see where a fact came from.</p></aside></div>' +
+              (sources.length ? '<p><strong>Sources not yet approved for grant use</strong></p>' + sources.map((d) => check("approve_source:" + d.id, "I reviewed “" + d.title + "” and approve it for grant use. The file stays private.")).join("") : "") +
+              (r.queue.length > items.length ? '<p class="gf-note">Showing ' + items.length + " of " + r.queue.length + " waiting facts. Facts in a decision card are decided there.</p>" : "") +
+              check("reviewed", "I checked these facts against their sources."),
+            async (v) => {
+              const decisions = items.filter((x) => v.has("pick:" + x.id)).map((x) => ({ id: x.id, revision: facts.get(x.id).revision, decision: v.get("decision:" + x.id) }));
+              if (!decisions.length) throw Error("Select at least one fact.");
+              if (!v.has("reviewed")) throw Error("Confirm that you checked these facts against their sources.");
+              // A source is approved only together with a fact from it that is being approved.
+              const used = new Set(decisions.filter((d) => d.decision !== "private").map((d) => facts.get(d.id).source_document_id));
+              await mutate("bulk_review", { brain_revision: s.data.brain.revision, decisions, approve_sources: sources.filter((d) => used.has(d.id) && v.has("approve_source:" + d.id)).map((d) => d.id), reviewed: true });
+              const n = decisions.length;
+              message("Saved " + n + " decision" + (n === 1 ? "" : "s") + ". The readiness labels show anything that still needs attention.");
+            },
+          );
+          modal.classList.add("gf-dialog-wide");
+          const pane = modal.querySelector(".gf-bulk-source");
+          const show = async (factId) => {
+            const f = facts.get(factId);
+            modal.querySelectorAll(".gf-bulk-row").forEach((row) => row.classList.toggle("is-current", row.dataset.fact === factId));
+            const head = "<h4>" + esc(f.display_name) + '</h4><p class="gf-meta">' + esc([docs.get(f.source_document_id)?.title || f.source_reference || "No source", f.source_locator].filter(Boolean).join(" · ")) + "</p>";
+            pane.innerHTML = head + (f.source_quote ? "<blockquote>" + esc(f.source_quote) + "</blockquote>" : '<p class="gf-note">No exact excerpt is attached to this fact.</p>');
+            if (!f.source_document_id) return;
+            try {
+              s.sourceCache = s.sourceCache || {};
+              const doc = s.sourceCache[f.source_document_id] || (s.sourceCache[f.source_document_id] = await api("document", { id: f.source_document_id }));
+              const block = (doc.blocks || []).find((b) => b.locator === f.source_locator) || (doc.blocks || []).find((b) => f.source_quote && b.text.includes(f.source_quote));
+              if (!block || !pane.isConnected) return;
+              const text = block.text, at = f.source_quote ? text.indexOf(f.source_quote) : -1;
+              const start = Math.max(0, (at < 0 ? 0 : at) - 600), end = Math.min(text.length, (at < 0 ? 0 : at + f.source_quote.length) + 600);
+              const body = at < 0 ? esc(text.slice(start, end)) : esc(text.slice(start, at)) + "<mark>" + esc(f.source_quote) + "</mark>" + esc(text.slice(at + f.source_quote.length, end));
+              pane.innerHTML = head + '<p class="gf-meta">The excerpt in its place in the document:</p><div class="gf-bulk-text">' + (start ? "… " : "") + body + (end < text.length ? " …" : "") + "</div>";
+            } catch (e) {
+              pane.insertAdjacentHTML("beforeend", '<p class="gf-note">The full document could not be opened here: ' + esc(e.message) + "</p>");
+            }
+          };
+          modal.querySelectorAll("[data-source]").forEach((b) => (b.onclick = () => show(b.dataset.source)));
+          show(items[0].id);
         } else if (action === "program-status") {
           const c = s.data.program_check;
           if (!c?.programs?.length) { message("Add a program first. Then OA can ask which ones run today."); return; }
