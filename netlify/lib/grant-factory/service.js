@@ -16,7 +16,7 @@ const Guidance = require("./writing-guidance");
 const History = require("./funder-history");
 const Conditions=require("./ai-conditions"),Feedback=require("./reviewer-register");
 const Readiness=require("./readiness"),Standard=require("./standard-questions"),Portals=require("./portals"),Intake=require("./question-intake");
-const Giving=require("./funder-giving"),Amount=require("./request-amount"),Profile=require("./portal-profile"),Core=require("./core-proposal"),Programs=require("./program-status");
+const Giving=require("./funder-giving"),Amount=require("./request-amount"),Profile=require("./portal-profile"),Core=require("./core-proposal"),Programs=require("./program-status"),Review=require("./fact-review");
 const Requirements=require("./requirements"), Project=require("./project-model"), Proposal=require("./proposal-review"), Attachment=require("./attachment-review"), Eligibility=require("./eligibility");
 const { researchRules } = R;
 const { exportPackage } = require("./export");
@@ -740,6 +740,7 @@ function service(repo, ai, { dispatch = null, applicationFetch = null, givingLoa
       // Bootstrap needs only a research summary, not every record.
       if (action === "bootstrap") {
         const brain = await repo.brain(ctx, { research: false });
+        const applications = await repo.listApps(ctx);
         return {
           role: ctx.role,
           org_id: ctx.org_id,
@@ -748,11 +749,12 @@ function service(repo, ai, { dispatch = null, applicationFetch = null, givingLoa
           ],
           brain: repo.publicBrain(brain, ctx),
           methodology: METHODOLOGY,
-          applications: await repo.listApps(ctx),
+          applications,
           ai_enabled: ai.enabled,
           document_types: DOCUMENT_TYPES,
           portal_profile: Profile.build(brain),
           program_check: Programs.check(brain),
+          fact_review: Review.build(brain, applications),
         };
       }
       if (["search_profile_preview","search_profile_transfer"].includes(action)) {
@@ -918,6 +920,26 @@ function service(repo, ai, { dispatch = null, applicationFetch = null, givingLoa
         }
         await repo.writeBrain(ctx, brain, changes);
         return { saved: true };
+      }
+      // Fix plan 3.2: one decision per conflicting subject (including the
+      // legal name history), and bulk decisions from the side-by-side review.
+      if (action === "resolve_fact_subject" || action === "bulk_review") {
+        owner(ctx);
+        if (body.brain_revision !== brain.revision) C.fail("Truth changed. Refresh before saving.", 409);
+        const changes = action === "bulk_review" ? Review.bulk(brain, body, ctx) : Review.resolve(brain, body, ctx);
+        if (action === "bulk_review") {
+          const approved = new Set(changes.filter((c) => c.content.grant_use_allowed).map((c) => c.content.source_document_id).filter(Boolean));
+          for (const docId of [...new Set(Array.isArray(body.approve_sources) ? body.approve_sources : [])]) {
+            if (!approved.has(docId)) C.fail("Approve a source only together with a fact from it.");
+            const source = brain.documents.some((d) => d.id === docId) ? await repo.document(ctx, docId) : null;
+            if (!source || source.sensitivity_level === "RESTRICTED" || source.extraction_status !== "COMPLETE" || source.status !== "AVAILABLE")
+              C.fail("This source cannot be approved for grant use. Review the document first.");
+            const { id, revision, updated_at, ...content } = source;
+            changes.push({ table: "gf_documents", id, content: { ...content, external_use_allowed: true } });
+          }
+        }
+        await repo.writeBrain(ctx, brain, changes);
+        return { saved: changes.length };
       }
       // Fix plan 3.1: the one-time program status check, and linking results
       // to the program and period they come from.
