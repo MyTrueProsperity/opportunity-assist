@@ -13,7 +13,7 @@
 // the affected sections are rebuilt. When an application is drafted, the
 // matching current section (at the length that fits the question) is the
 // starting point the writer tailors to the funder.
-const C=require('./core'),W=require('./writing');
+const C=require('./core'),W=require('./writing'),Programs=require('./program-status');
 const VERSION='CORE_PROPOSAL_2026-12-08';
 const KIND='CORE_PROPOSAL';
 const SECTIONS=[
@@ -35,7 +35,9 @@ const TOPICS={organization:['history','founded','established','overview','incorp
   sustainability:['sustain','funding mix','revenue','diversif','earned income','long-term']};
 const LENGTHS=[['short',100],['medium',250],['long',500]];
 const LENGTH_LABEL={short:'About 100 words',medium:'About 250 words',long:'About 500 words'};
-const live=brain=>brain.programs.filter(p=>!['COMPLETED','DISCONTINUED'].includes(p.status));
+// Program sections cover programs a funder could fund; results from completed
+// programs still reach the Results section as track record.
+const live=brain=>brain.programs.filter(Programs.offerable);
 function sectionList(brain){
   return [...SECTIONS.map(([key,title,prompt])=>({key,title,prompt,program_id:null})),
     ...live(brain).map(p=>({key:'program:'+p.id,title:'Program description: '+p.name,prompt:'Describe the '+p.name+' program: its purpose, who it serves, how it works, and its results or plans.',program_id:p.id}))];

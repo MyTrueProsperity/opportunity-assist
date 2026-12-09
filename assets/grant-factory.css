@@ -429,3 +429,9 @@
     max-width: none;
   }
 }
+/* Program status check and result links (fix plan 3.1) */
+.gf-status-row, .gf-link-row { border: 1px solid #d5e0e3; border-radius: 6px; padding: 10px 14px 4px; margin: 0 0 12px; }
+.gf-status-row legend, .gf-link-row legend { font-weight: 600; padding: 0 4px; }
+.gf-link-row > p { margin: 4px 0 8px; }
+.gf-program-check h3 { margin-top: 0; }
+.gf-program-check .btn { margin-right: 8px; }

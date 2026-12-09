@@ -39,6 +39,7 @@ async function seed(repo, ctx, brain, pack) {
         ![
           "PLANNING",
           "PRE_LAUNCH",
+          "PILOT",
           "ACTIVE",
           "PAUSED",
           "COMPLETED",
