@@ -16,7 +16,7 @@ const Guidance = require("./writing-guidance");
 const History = require("./funder-history");
 const Conditions=require("./ai-conditions"),Feedback=require("./reviewer-register");
 const Readiness=require("./readiness"),Standard=require("./standard-questions"),Portals=require("./portals"),Intake=require("./question-intake");
-const Giving=require("./funder-giving"),Amount=require("./request-amount"),Profile=require("./portal-profile"),Core=require("./core-proposal");
+const Giving=require("./funder-giving"),Amount=require("./request-amount"),Profile=require("./portal-profile"),Core=require("./core-proposal"),Programs=require("./program-status");
 const Requirements=require("./requirements"), Project=require("./project-model"), Proposal=require("./proposal-review"), Attachment=require("./attachment-review"), Eligibility=require("./eligibility");
 const { researchRules } = R;
 const { exportPackage } = require("./export");
@@ -353,7 +353,7 @@ function service(repo, ai, { dispatch = null, applicationFetch = null, givingLoa
           if(!core){Conditions.gate(app,brain,reading);Conditions.record(app,brain,reading);}generatedByAI=true;
           result = await call(ctx, "write", {
             question: q,
-            evidence,
+            evidence: Programs.annotate(evidence, brain),
             claim_rules: researchRules(brain, evidence),
             methodology_rules: METHODOLOGY.rules,
             writing_guidance: writingGuidance,
@@ -441,7 +441,7 @@ function service(repo, ai, { dispatch = null, applicationFetch = null, givingLoa
     // Strategy gets the authorized organization facts plus a bounded,
     // relevance-ranked selection of authorized research (see
     // strategy-evidence.js), never the whole research library.
-    return SE.strategyRequest(brain, app, facts, {
+    return SE.strategyRequest(brain, app, Programs.annotate(facts, brain), {
       application,
       questions: app.questions,
       program: brain.programs.find((p) => p.id === app.content.primary_program_id),
@@ -633,7 +633,7 @@ function service(repo, ai, { dispatch = null, applicationFetch = null, givingLoa
     const result = await call(ctx, "audit", {
       question: q,
       answer: a.draft_text,
-      evidence,
+      evidence: Programs.annotate(evidence, brain),
       claim_rules: researchRules(brain, evidence),
       methodology_rules: METHODOLOGY.rules,
       writing_guidance: writingGuidance,
@@ -752,6 +752,7 @@ function service(repo, ai, { dispatch = null, applicationFetch = null, givingLoa
           ai_enabled: ai.enabled,
           document_types: DOCUMENT_TYPES,
           portal_profile: Profile.build(brain),
+          program_check: Programs.check(brain),
         };
       }
       if (["search_profile_preview","search_profile_transfer"].includes(action)) {
@@ -859,11 +860,11 @@ function service(repo, ai, { dispatch = null, applicationFetch = null, givingLoa
         if (previous?.read_only || body.fact?.research || body.fact?.fact_key?.startsWith("research:")) C.fail("Research records are read-only. Update the versioned research package instead.", 403);
         if (body.id && !previous) C.fail("Fact not found", 404);
         if (previous) checkRevision(body, previous);
-        const fact = C.validateFact(
+        const fact = Programs.normalizePeriod(C.validateFact(
           { ...previous, ...body.fact },
           ctx,
           previous,
-        );
+        ));
         if (
           fact.program_id &&
           !brain.programs.some((p) => p.id === fact.program_id)
@@ -918,6 +919,15 @@ function service(repo, ai, { dispatch = null, applicationFetch = null, givingLoa
         await repo.writeBrain(ctx, brain, changes);
         return { saved: true };
       }
+      // Fix plan 3.1: the one-time program status check, and linking results
+      // to the program and period they come from.
+      if (action === "confirm_program_statuses" || action === "link_results") {
+        owner(ctx);
+        if (body.brain_revision !== brain.revision) C.fail("Truth changed. Refresh before saving.", 409);
+        const changes = action === "link_results" ? Programs.link(brain, body.links) : Programs.confirm(brain, body.programs, ctx);
+        await repo.writeBrain(ctx, brain, changes);
+        return { saved: changes.length };
+      }
       if (action === "save_program") {
         owner(ctx);
         if (body.brain_revision !== brain.revision)
@@ -928,17 +938,11 @@ function service(repo, ai, { dispatch = null, applicationFetch = null, givingLoa
         const p = { ...old, ...body.program };
         p.name = C.str(p.name, 200);
         p.description = C.str(p.description || "", 10000);
-        if (
-          ![
-            "PLANNING",
-            "PRE_LAUNCH",
-            "ACTIVE",
-            "PAUSED",
-            "COMPLETED",
-            "DISCONTINUED",
-          ].includes(p.status)
-        )
-          C.fail("Invalid program status");
+        if (!Programs.valid(p.status)) C.fail("Invalid program status");
+        // The owner saw and chose the status in the editor: the one-time
+        // status check (fix plan 3.1) need not ask about this program again.
+        p.status_confirmed_at = C.now();
+        p.status_confirmed_by = ctx.user_id;
         if (
           p.parent_program_id &&
           !brain.programs.some(

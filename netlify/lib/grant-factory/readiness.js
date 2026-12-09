@@ -13,7 +13,7 @@
 // This model only decides whether a first draft may be written. Final approval
 // and export keep every existing check in core.qa.
 const C=require('./core'),Conditions=require('./ai-conditions'),First=require('./first-draft'),
-  Eligibility=require('./eligibility'),Standard=require('./standard-questions'),Portals=require('./portals'),Amount=require('./request-amount'),Profile=require('./portal-profile');
+  Eligibility=require('./eligibility'),Standard=require('./standard-questions'),Portals=require('./portals'),Amount=require('./request-amount'),Profile=require('./portal-profile'),Programs=require('./program-status');
 const VERSION='GRANT_READINESS_2026-12-07';
 const DONE='DONE',SUGGESTED='SUGGESTED',BLOCKER='BLOCKER';
 const DAY=86400000;
@@ -91,8 +91,18 @@ function factsItem(app,brain){
   const hidden=brain.facts.filter(f=>inScope(f)&&(f.internal_only||f.verification_status==='INTERNAL_ONLY')&&First.isResult(f)).length;
   const extra=(hidden?' '+hidden+' result'+(hidden===1?' is':'s are')+' marked Internal Only.':'')+(waiting?' '+waiting+' fact'+(waiting===1?' is':'s are')+' waiting in Truth Review.':'');
   if(results.length)return [DONE,results.length+' approved result'+(results.length===1?'':'s')+' and '+approved.length+' approved facts for this request.'+extra];
-  if(approved.length)return [SUGGESTED,approved.length+' approved facts, but no approved results for this program yet. Drafts will describe planned work as planned.'+extra,fix];
-  return [SUGGESTED,'No approved facts for this program yet. Narrative answers will ask for supporting details.'+extra,fix];
+  // Fix plan 3.1: results from the organization's other programs, past ones
+  // included, still count as track record; and when every program is still
+  // marked as planned, ask once which ones run today or ran in the past.
+  const program=brain.programs.find(p=>p.id===programId),check=Programs.check(brain);
+  const track=C.authorizedFacts(brain,app.id).filter(f=>!f.research&&(!f.org_id||f.org_id===app.org_id)&&f.program_id&&f.program_id!==programId&&First.isResult(f));
+  const cited=new Set(track.map(f=>f.program_id)),from=brain.programs.filter(p=>cited.has(p.id)).map(p=>p.name+' ('+Programs.label(p.status).toLowerCase()+')');
+  const history=track.length?' OA can cite '+track.length+' result'+(track.length===1?'':'s')+' from '+listOf(from,'and')+' as track record.':'';
+  const ask=check.ask&&check.all_planned,statusFix={action:'program-status',label:'Check program status'};
+  const status=ask?' Every program is marked as planned. If any run today or ran in the past with results, update their status so drafts can lead with results.':'';
+  const name=program?program.name+(Programs.phase(program.status)==='PLANNED'?' (planned)':''):'this program';
+  if(approved.length)return [SUGGESTED,approved.length+' approved fact'+(approved.length===1?'':'s')+', but no approved results for '+name+' yet. Drafts will describe planned work as planned.'+history+status+extra,ask?statusFix:fix];
+  return [SUGGESTED,'No approved facts for '+name+' yet. Narrative answers will ask for supporting details.'+history+status+extra,ask?statusFix:fix];
 }
 // The portal fields nearly every funder asks for first (fix plan 2.2).
 const PORTAL_CORE=['legal_name','ein','mailing_address','phone','website','email','tax_exemption_date'];

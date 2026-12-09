@@ -95,6 +95,27 @@
     "SUPERSEDED",
     "INTERNAL_ONLY",
   ];
+  // Program status (fix plan 3.1). The words carry the meaning, not colors.
+  const PROGRAM_STATUSES = [
+    ["ACTIVE", "Active", "runs today"],
+    ["PILOT", "Pilot", "runs today at a small scale or as a test"],
+    ["COMPLETED", "Completed / Historical", "ran in the past"],
+    ["PLANNING", "Planning", "not running yet"],
+    ["PRE_LAUNCH", "Pre-launch", "about to start"],
+    ["PAUSED", "Paused", "not running right now"],
+    ["DISCONTINUED", "Discontinued", "stopped for good"],
+  ];
+  const programStatus = (k) => PROGRAM_STATUSES.find((x) => x[0] === k)?.[1] || label(k || "Not set");
+  const programStatusOptions = PROGRAM_STATUSES.map(([k, name, meaning]) => [k, name + ": " + meaning]);
+  // Result periods keep the precision people know: 2023, 2023-09 or 2023-09-15.
+  const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const periodPart = (v) => { const [y, m, d] = String(v).split("-").map(Number); return d ? MONTHS[m - 1] + " " + d + ", " + y : m ? MONTHS[m - 1] + " " + y : String(y); };
+  const periodText = (f) => {
+    const a = f?.period_start, b = f?.period_end;
+    const range = a && b ? (a === b ? periodPart(a) : periodPart(a) + " to " + periodPart(b)) : a ? "Since " + periodPart(a) : b ? "Through " + periodPart(b) : "";
+    return f?.period_label ? f.period_label + (range ? " (" + range + ")" : "") : range;
+  };
+  const PERIOD_HINT = "2023, 2023-09 or 2023-09-15";
   const limitTypes = [
     "WORDS",
     "CHARACTERS",
@@ -464,7 +485,7 @@
       const ready = brain.facts.filter(f => !f.research && allowed(f));
       const pending = brain.facts.filter(f => !f.research && !allowed(f) && !f.internal_only && !["INTERNAL_ONLY", "SUPERSEDED"].includes(f.verification_status));
       const card = (number, title, text, action, button, detail) => '<article class="gf-card gf-start-card"><span class="gf-step-number">' + number + '</span><h3>' + title + '</h3><p>' + text + '</p><p class="gf-meta">' + detail + '</p>' + btn(action, button, "", true) + '</article>';
-      el.innerHTML = '<section class="gf-welcome"><h2>Start with what you already have.</h2></section>' +
+      el.innerHTML = '<section class="gf-welcome"><h2>Start with what you already have.</h2></section>' + programStatusCard("start") +
         (failed.length ? '<div class="gf-callout"><h3>' + failed.length + ' saved document' + (failed.length === 1 ? ' needs' : 's need') + ' another reading attempt</h3><p>Your original files are safe. Long documents are now supported up to 1,000,000 characters; there is no need to split a supported document yourself.</p>' + failed.map(d => '<p>' + esc(d.title) + ' ' + btn('prepare-document', 'Read saved document', d.id) + '</p>').join('') + '</div>' : '') +
         '<div class="gf-grid">' +
         card('1', 'Add your documents', 'Keep the originals in Document Vault. Choose Read & suggest facts to process a document. You can pause and resume without losing completed sections.', 'go-vault', 'Open Document Vault', uploaded.length + ' originals saved') +
@@ -580,6 +601,8 @@
                     " · " +
                     esc(f.source_locator || "No locator") +
                     (f.application_id ? " · Application-specific" : "") +
+                    (f.program_id ? " · Program: " + esc(s.data.brain.programs.find((p) => p.id === f.program_id)?.name || "Unknown") : "") +
+                    (periodText(f) ? " · Period: " + esc(periodText(f)) : "") +
                     '</div>' + (!allowed(f) ? '<p class="gf-note">' + esc((f.draft_blockers || []).join(' ')) + '</p>' : '') + btn('review-fact', 'Review this fact', f.id) + '</div>',
                 )
                 .join("") +
@@ -948,28 +971,41 @@
         await perform('research-search','0');
       };
     }
+    // The one-time question (fix plan 3.1): which programs run today, and
+    // which ran in the past with results. Shown until it is answered.
+    function programStatusHidden() { try { return localStorage.getItem("gf-program-check:" + s.orgId) === "later"; } catch { return false; } }
+    function programStatusCard(where) {
+      const c = s.data.program_check;
+      if (!c?.ask || s.data.role !== "OWNER" || (where === "start" && programStatusHidden())) return "";
+      const n = c.unconfirmed;
+      return '<section class="gf-callout gf-program-check" aria-labelledby="gf-program-check-' + where + '"><h3 id="gf-program-check-' + where + '">Which of your programs run today, and which ran in the past with results?</h3><p>' +
+        (c.all_planned ? 'Every program is marked as planned, so drafts can only describe your work as plans. ' : '') +
+        'Tell OA once and drafts can lead with real results. ' + n + ' program' + (n === 1 ? ' has' : 's have') + ' not been checked.</p><p>' +
+        btn("program-status", "Check program status", "", true) + (where === "start" ? btn("program-status-later", "Not now") : "") + "</p></section>";
+    }
+    function resultsLine(p) {
+      if (!p) return "No results linked";
+      const parts = [p.results_ready ? p.results_ready + " ready for drafting" : "", p.results_waiting ? p.results_waiting + " waiting for review" : ""].filter(Boolean);
+      return parts.length ? "Results linked: " + parts.join(", ") : "No results linked";
+    }
     function renderPrograms(el) {
+      const c = s.data.program_check || { programs: [] };
+      const owner = s.data.role === "OWNER";
       el.innerHTML =
         '<div class="gf-row"><h2>Program records</h2>' +
-        (s.data.role === "OWNER"
-          ? btn("program", "Add program", "", true)
-          : "") +
-        '</div><div class="gf-grid">' +
+        (owner ? '<div class="gf-portal-tools">' + btn("program", "Add program", "", true) + (c.results ? btn("link-results", "Link results to programs") : "") + "</div>" : "") +
+        "</div>" + programStatusCard("programs") +
+        (owner && c.unlinked_results ? '<p class="gf-note">' + c.unlinked_results + ' result' + (c.unlinked_results === 1 ? ' is' : 's are') + ' not linked to a program. Linking tells OA which program produced each result and when. ' + btn("link-results", "Link results") + "</p>" : "") +
+        '<div class="gf-grid">' +
         s.data.brain.programs
-          .map(
-            (p) =>
-              '<article class="gf-card">' +
-              pill(p.status) +
-              '<h3 style="margin-top:16px">' +
-              esc(p.name) +
-              "</h3><p>" +
-              esc(p.description) +
-              '</p><p class="gf-meta">' +
-              esc(p.primary_geography || "Geography not entered") +
-              "</p>" +
-              btn("program", "View / edit", p.id) +
-              "</article>",
-          )
+          .map((p) => {
+            const info = c.programs.find((x) => x.id === p.id);
+            return '<article class="gf-card"><span class="gf-pill">' + esc(programStatus(p.status)) + "</span>" +
+              (info && !info.confirmed ? ' <span class="gf-meta">Status not checked yet</span>' : "") +
+              '<h3 style="margin-top:16px">' + esc(p.name) + "</h3><p>" + esc(p.description) + '</p><p class="gf-meta">' +
+              esc(p.primary_geography || "Geography not entered") + "<br>" + esc(resultsLine(info)) + "</p>" +
+              btn("program", "View / edit", p.id) + "</article>";
+          })
           .join("") +
         "</div>";
     }
@@ -1620,14 +1656,17 @@
         } else if (action === 'review-fact') {
           const fact = s.data.brain.facts.find(f => f.id === id);
           const source = s.data.brain.documents.find(d => d.id === fact.source_document_id);
-          const modal = dialog('Review a fact for grant writing', '<h3>' + esc(fact.display_name) + '</h3><p class="gf-note">Check the meaning, dates and source. Only approve what you can stand behind. A planned program is not an achieved outcome.</p>' + area('value', 'Fact to use', fact.value) + '<div class="gf-source"><strong>' + esc(fact.source_reference || 'Source not provided') + ' · ' + esc(fact.source_locator || '') + '</strong><p>' + esc(fact.source_quote || 'No document quote is attached. Use the full fact editor if this needs a document source.') + '</p></div>' + (fact.draft_blockers || []).map(r => '<p class="gf-note">' + esc(r) + '</p>').join('') + select('decision', 'What should happen to this fact?', [['later', 'Leave for later'], ['approve', 'Approve for grant writing'], ['planned', 'Approve as a plan / projection'], ['private', 'Keep internal only']], 'later') + (source && !source.external_use_allowed && source.sensitivity_level !== 'RESTRICTED' ? check('approve_source', 'I reviewed this source and approve it for grant use and attachments. The vault file stays private.') : '') + (fact.conflict_ids?.length ? check('resolve_conflict', 'I checked the conflicting facts and explained the resolution below.', fact.conflict_resolution?.resolved) : '') + area('notes', 'Review notes (optional unless resolving a conflict)', fact.notes) + check('reviewed', 'I checked this fact and its source.') + '<p>' + btn('advanced-fact', 'Open full fact editor', id) + '</p>', async values => {
+          // A result can name its program and period here (fix plan 3.1).
+          const isResultFact = (s.data.program_check?.result_ids || []).includes(fact.id);
+          const linkFields = isResultFact ? select('program', 'Program that produced this result', programs(), fact.program_id || '') + '<div class="two">' + field('period_start', 'Period start (' + PERIOD_HINT + ')', fact.period_start || '') + field('period_end', 'Period end', fact.period_end || '') + '</div>' : '';
+          const modal = dialog('Review a fact for grant writing', '<h3>' + esc(fact.display_name) + '</h3><p class="gf-note">Check the meaning, dates and source. Only approve what you can stand behind. A planned program is not an achieved outcome.</p>' + area('value', 'Fact to use', fact.value) + linkFields + '<div class="gf-source"><strong>' + esc(fact.source_reference || 'Source not provided') + ' · ' + esc(fact.source_locator || '') + '</strong><p>' + esc(fact.source_quote || 'No document quote is attached. Use the full fact editor if this needs a document source.') + '</p></div>' + (fact.draft_blockers || []).map(r => '<p class="gf-note">' + esc(r) + '</p>').join('') + select('decision', 'What should happen to this fact?', [['later', 'Leave for later'], ['approve', 'Approve for grant writing'], ['planned', 'Approve as a plan / projection'], ['private', 'Keep internal only']], 'later') + (source && !source.external_use_allowed && source.sensitivity_level !== 'RESTRICTED' ? check('approve_source', 'I reviewed this source and approve it for grant use and attachments. The vault file stays private.') : '') + (fact.conflict_ids?.length ? check('resolve_conflict', 'I checked the conflicting facts and explained the resolution below.', fact.conflict_resolution?.resolved) : '') + area('notes', 'Review notes (optional unless resolving a conflict)', fact.notes) + check('reviewed', 'I checked this fact and its source.') + '<p>' + btn('advanced-fact', 'Open full fact editor', id) + '</p>', async values => {
             const decision = values.get('decision');
             if (decision === 'later') return;
             if (s.data.role !== 'OWNER') throw Error('An organization owner must approve facts for grant use. You can propose changes in the full fact editor.');
             if (!values.has('reviewed')) throw Error('Confirm that you checked this fact and its source.');
             const {draft_ready, draft_blockers, ...saved} = fact;
             const permit = decision === 'approve' || decision === 'planned';
-            await mutate('save_fact', { id, revision: fact.revision, brain_revision:s.data.brain.revision, approve_source: values.has('approve_source'), fact: {...saved, value:values.get('value'), verification_status:decision === 'private' ? 'INTERNAL_ONLY' : decision === 'planned' ? 'PROJECTED' : fact.source_document_id && fact.source_quote ? 'VERIFIED' : 'APPROVED', external_use_allowed:permit, grant_use_allowed:permit, internal_only:!permit, review_required:false, notes:values.get('notes'), resolve_conflict:values.has('resolve_conflict') } });
+            await mutate('save_fact', { id, revision: fact.revision, brain_revision:s.data.brain.revision, approve_source: values.has('approve_source'), fact: {...saved, value:values.get('value'), ...(isResultFact ? { program_id: values.get('program') || null, period_start: values.get('period_start'), period_end: values.get('period_end') } : {}), verification_status:decision === 'private' ? 'INTERNAL_ONLY' : decision === 'planned' ? 'PROJECTED' : fact.source_document_id && fact.source_quote ? 'VERIFIED' : 'APPROVED', external_use_allowed:permit, grant_use_allowed:permit, internal_only:!permit, review_required:false, notes:values.get('notes'), resolve_conflict:values.has('resolve_conflict') } });
             message('Your review is saved. The readiness label shows whether anything still needs attention.');
           });
           modal.querySelector('[data-action="advanced-fact"]').onclick = () => { modal.close(); perform('fact', id); };
@@ -1734,6 +1773,11 @@
               ) +
               select("program", "Program", programs(), f.program_id) +
               "</div>" +
+              '<div class="two">' +
+              field("period_start", "Period start (" + PERIOD_HINT + ")", f.period_start || "") +
+              field("period_end", "Period end", f.period_end || "") +
+              "</div>" +
+              field("period_label", "Period label (optional, like Fall 2024 cohort)", f.period_label || "") +
               select(
                 "document",
                 "Source document",
@@ -1800,6 +1844,9 @@
                   value: v.get("value"),
                   verification_status: v.get("status"),
                   program_id: v.get("program") || null,
+                  period_start: v.get("period_start"),
+                  period_end: v.get("period_end"),
+                  period_label: v.get("period_label"),
                   source_document_id: v.get("document") || null,
                   source_reference: v.get("reference"),
                   source_locator: v.get("locator"),
@@ -1819,6 +1866,48 @@
               });
             },
           );
+        } else if (action === "program-status") {
+          const c = s.data.program_check;
+          if (!c?.programs?.length) { message("Add a program first. Then OA can ask which ones run today."); return; }
+          dialog(
+            "Program status",
+            '<p>Which of these programs run today, and which ran in the past with results? Drafts describe a planned program only as a plan, a pilot as a pilot, and a completed program as track record, in the past tense.</p>' +
+              c.programs.map((p) => '<fieldset class="gf-status-row"><legend>' + esc(p.name) + "</legend>" + select("status:" + p.id, "Status", programStatusOptions, p.status) + '<p class="gf-meta">' + esc(resultsLine(p)) + (p.confirmed ? "" : " · not checked yet") + "</p></fieldset>").join("") +
+              (c.unlinked_results ? '<p class="gf-note">' + c.unlinked_results + " result" + (c.unlinked_results === 1 ? " is" : "s are") + " not linked to a program yet. After saving, use Link results so OA knows which program produced each one and when.</p>" : ""),
+            async (v) => {
+              await mutate("confirm_program_statuses", { brain_revision: s.data.brain.revision, programs: c.programs.map((p) => ({ id: p.id, revision: p.revision, status: v.get("status:" + p.id) })) });
+              try { localStorage.removeItem("gf-program-check:" + s.orgId); } catch {}
+              message("Program status saved." + (s.data.program_check?.unlinked_results ? " Next, link results to the programs that produced them: Programs, then Link results to programs." : ""));
+            },
+          );
+        } else if (action === "program-status-later") {
+          try { localStorage.setItem("gf-program-check:" + s.orgId, "later"); } catch {}
+          render();
+          message("OK. You can check program status any time from the Programs tab.");
+        } else if (action === "link-results") {
+          const ids = new Set(s.data.program_check?.result_ids || []);
+          const facts = s.data.brain.facts.filter((f) => ids.has(f.id)).sort((a, b) => (a.program_id ? 1 : 0) - (b.program_id ? 1 : 0) || (periodText(a) ? 1 : 0) - (periodText(b) ? 1 : 0) || String(a.display_name).localeCompare(String(b.display_name)));
+          if (!facts.length) { message("No results to link yet. OA finds results in the documents you read into Truth Review."); return; }
+          const shown = facts.slice(0, 80);
+          const choices = [["", "Not linked to a program"], ...s.data.brain.programs.map((p) => [p.id, p.name + " (" + programStatus(p.status) + ")"])];
+          dialog(
+            "Link results to programs and periods",
+            '<p>For each result, choose the program that produced it and the period it covers. Approval, wording and sources stay as they are.</p><p class="gf-note">A period can be a year, a month or a date: ' + PERIOD_HINT + '. Add a label such as “Fall 2024 cohort” if that is how you describe it.</p>' +
+              shown.map((f) => '<fieldset class="gf-link-row"><legend>' + esc(f.display_name) + "</legend><p>" + esc(String(f.value || "").slice(0, 280)) + '</p><p class="gf-meta">' + esc(label(f.verification_status)) + " · " + esc(f.source_reference || "No source") + "</p>" +
+                select("program:" + f.id, "Program", choices, f.program_id || "") + '<div class="two">' + field("start:" + f.id, "Period start", f.period_start || "") + field("end:" + f.id, "Period end", f.period_end || "") + "</div>" +
+                field("label:" + f.id, "Period label (optional)", f.period_label || "") + "</fieldset>").join("") +
+              (facts.length > shown.length ? '<p class="gf-note">Showing the first ' + shown.length + " of " + facts.length + ". Save, then open this again for the rest.</p>" : ""),
+            async (v) => {
+              const same = (a, b) => String(a || "") === String(b || "");
+              const links = shown
+                .map((f) => ({ f, l: { id: f.id, revision: f.revision, program_id: v.get("program:" + f.id) || null, period_start: v.get("start:" + f.id).trim(), period_end: v.get("end:" + f.id).trim(), period_label: v.get("label:" + f.id).trim() } }))
+                .filter(({ f, l }) => !same(l.program_id, f.program_id) || !same(l.period_start, f.period_start) || !same(l.period_end, f.period_end) || !same(l.period_label, f.period_label))
+                .map(({ l }) => l);
+              if (!links.length) return;
+              await mutate("link_results", { brain_revision: s.data.brain.revision, links });
+              message("Linked " + links.length + " result" + (links.length === 1 ? "" : "s") + ". Drafts now attribute each one to its program and period.");
+            },
+          );
         } else if (action === "program") {
           const p = s.data.brain.programs.find((p) => p.id === id) || {};
           dialog(
@@ -1828,15 +1917,8 @@
               select(
                 "status",
                 "Operating status",
-                [
-                  "PLANNING",
-                  "PRE_LAUNCH",
-                  "ACTIVE",
-                  "PAUSED",
-                  "COMPLETED",
-                  "DISCONTINUED",
-                ],
-                p.status,
+                programStatusOptions,
+                p.status || "PLANNING",
               ) +
               field(
                 "start",

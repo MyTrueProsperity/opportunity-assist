@@ -73,7 +73,7 @@ function select(q,brain,app,authorized){
     // organization-wide section gives no extra weight to program facts.
     if(q.core_terms){const title=[f.fact_key,f.display_name,f.category].join(' ').toLowerCase().replace(/_/g,' ');
       score+=q.core_terms.some(t=>title.includes(t))?40:q.core_terms.some(t=>text.includes(t))?10:0;if(!q.program_id&&direct)score-=8;}
-    if(f.research)score-=5;if(purpose==='past_results'&&actual(f)&&ROLES.results.test(text)&&!f.research)score+=18;
+    if(f.research)score-=5;if(purpose==='past_results'&&actual(f)&&ROLES.results.test(text)&&!f.research)score+=18+(f.period_start||f.period_end||f.period_label?3:0);
     return {f,score,roles:roleHits,scope:!f.program_id?'ORGANIZATION':direct?'SELECTED_PROGRAM':'RELATED_PROGRAM_HISTORY'};
   }).filter(x=>x.score>0).sort((a,b)=>b.score-a.score||String(a.f.id).localeCompare(String(b.f.id)));
   // Reserve room for organizational proof; large research libraries cannot displace it.
