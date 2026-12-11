@@ -780,6 +780,18 @@ function service(repo, ai, { dispatch = null, applicationFetch = null, givingLoa
       }
       let brain = await repo.brain(ctx);
       if (action === "seed") return seed(repo, ctx, brain, body.pack);
+      // Funding Radar's organization profile reuses approved facts for the
+      // eligibility items fit scores check (fix plan 4.2): 501(c)(3) status,
+      // public charity status, UEI and SAM. Read only; the person confirms.
+      if (action === "radar_profile") {
+        const fields = Profile.build(brain).fields;
+        return { fields: [["tax_status", "certifications"], ["public_charity_status", "certifications"], ["uei", "uei"], ["sam_status", "sam_status"]].map(([id, target]) => {
+          const f = fields.find((x) => x.id === id);
+          const src = f.sources?.[0];
+          return { id, label: f.label, target, status: f.status, value: f.status === "FILLED" ? f.value : "",
+            source: src ? [src.source_reference || src.display_name, src.source_locator].filter(Boolean).join(" · ") : null, hints: f.hints || [] };
+        }) };
+      }
       if (action === "save_voice") {
         owner(ctx);
         await repo.db.rpc("gf_set_voice", {

@@ -87,26 +87,44 @@
 
   function clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, n)); }
 
+  // Only these factors can hold a strong score: a registration, certification
+  // or service area the opportunity requires and the profile does not show.
+  // A missing deadline or an unlisted requirement is unknown, never required.
+  var HOLDABLE = { eligibility: true, geography: true };
+  // What the organization would need to confirm, in plain words.
+  function confirmText(factor, reason) {
+    var r = String(reason || "");
+    if (factor === "geography") return "Confirm the service area";
+    var needs = [];
+    if (/501\s*\(?c\)?\s*\(?3\)?|tax[- ]exempt|509\s*\(a\)/i.test(r)) needs.push("501(c)(3) status");
+    if (/\bUEI\b/.test(r)) needs.push("UEI");
+    if (/\bSAM\b/.test(r)) needs.push("SAM registration");
+    return needs.length ? "Confirm " + needs.join(" and ").replace(/ and (?=[^ ]+ and )/, ", ") : "Confirm eligibility";
+  }
+
   // ratings: [{id, state, value, required, reason}] from the model.
   // Unknown factors are excluded from the weighted average rather than scored
   // as zero. confidence is the share of rubric weight that was actually known.
+  // A required item that is unknown no longer caps the number (that capped
+  // hundreds of scores at exactly 74): the real score is shown, and the
+  // recommendation waits at "Worth reviewing" until the item is confirmed.
   function computeHeadline(ratings) {
     var byId = {};
     (ratings || []).forEach(function (r) { if (r && r.id) byId[r.id] = r; });
-    var known = 0, total = 0, caps = [], factors = [];
+    var known = 0, total = 0, caps = [], holds = [], factors = [];
     FACTORS.forEach(function (f) {
       var r = byId[f.id] || {};
       var state = STATES.indexOf(r.state) !== -1 ? r.state : "UNKNOWN";
       var value = null;
       if (state !== "UNKNOWN") {
-        var raw = Number(r.value);
+        var raw = Number(r.value != null ? r.value : r.val);
         var range = RANGES[state];
         value = Math.round(clamp(Number.isFinite(raw) ? raw : (range[0] + range[1]) / 2, range[0], range[1]));
         known += f.weight;
         total += f.weight * value;
       }
-      var required = r.required === true;
-      if (state === "UNKNOWN" && required) caps.push({ max: STRONG - 1, why: f.label + " is required by the opportunity but unknown for this organization." });
+      var required = r.required === true && !!HOLDABLE[f.id];
+      if (state === "UNKNOWN" && required) holds.push({ factor: f.id, confirm: confirmText(f.id, r.reason), why: f.label + " is required by the opportunity but not confirmed for this organization." });
       if (state === "MISMATCH" && (f.id === "eligibility" || f.id === "geography")) caps.push({ max: 25, why: f.label + " is a known mismatch." });
       factors.push({ id: f.id, label: f.label, weight: f.weight, state: state, val: value, required: required, reason: String(r.reason || "").slice(0, 300) });
     });
@@ -115,10 +133,20 @@
     var confidence = Math.round(known * 100) / 100;
     var recommendation;
     if (headline == null || confidence < 0.5) recommendation = "Needs more information";
-    else if (headline >= STRONG && confidence >= 0.6) recommendation = "Strongly pursue";
+    else if (headline >= STRONG && confidence >= 0.6 && !holds.length) recommendation = "Strongly pursue";
     else if (headline >= REVIEW) recommendation = "Worth reviewing";
     else recommendation = "Probably pass";
-    return { headline: headline, confidence: confidence, recommendation: recommendation, factors: factors, caps: caps.map(function (c) { return c.why; }) };
+    return { headline: headline, confidence: confidence, recommendation: recommendation, factors: factors, caps: caps.map(function (c) { return c.why; }), holds: holds };
+  }
+
+  // A stored fit_scores row, recalculated with the current arithmetic from the
+  // factor ratings it already holds. No AI call: the ratings do not change,
+  // only how they add up. Rows without ratings (not eligible) pass through.
+  function fromStored(row) {
+    row = row || {};
+    var factors = Array.isArray(row.factors) ? row.factors : [];
+    if (!factors.length) return { headline: row.headline_score == null ? null : row.headline_score, confidence: row.confidence == null ? null : Number(row.confidence), recommendation: row.recommendation || null, factors: [], caps: [], holds: [] };
+    return computeHeadline(factors);
   }
 
   // Free keyword estimate, shown before (or instead of) a paid AI score.
@@ -160,8 +188,8 @@
   // Strong only when AI-scored under the current rubric, not ineligible, and
   // confident enough. Local keyword estimates never count as strong.
   function isStrong(fit) {
-    return !!fit && !fit.estimate && !fit.pending && !fit.ineligible && fit.rubric_version === RUBRIC_VERSION && fit.headline != null && fit.headline >= STRONG && (fit.confidence == null || fit.confidence >= 0.6);
+    return !!fit && !fit.estimate && !fit.pending && !fit.ineligible && !fit.stale && !(fit.holds && fit.holds.length) && fit.rubric_version === RUBRIC_VERSION && fit.headline != null && fit.headline >= STRONG && (fit.confidence == null || fit.confidence >= 0.6);
   }
 
-  return { RUBRIC_VERSION: RUBRIC_VERSION, STRONG: STRONG, REVIEW: REVIEW, FACTORS: FACTORS, STATES: STATES, statesIn: statesIn, eligibility: eligibility, computeHeadline: computeHeadline, isStrong: isStrong, estimate: estimate };
+  return { RUBRIC_VERSION: RUBRIC_VERSION, STRONG: STRONG, REVIEW: REVIEW, FACTORS: FACTORS, STATES: STATES, statesIn: statesIn, eligibility: eligibility, computeHeadline: computeHeadline, fromStored: fromStored, confirmText: confirmText, HOLDABLE: HOLDABLE, isStrong: isStrong, estimate: estimate };
 });

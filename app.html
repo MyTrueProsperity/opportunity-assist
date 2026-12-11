@@ -162,15 +162,15 @@ input[type="checkbox"]{width:auto;flex:0 0 auto}
 <body>
   <div id="app"><div class="boot">Loading Opportunity Assist…</div></div>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="/assets/page-guidance.js?v=20261023b"></script>
+  <script src="/assets/page-guidance.js?v=20261211"></script>
   <script src="/assets/source-intelligence.js?v=20261023"></script>
   <script src="/assets/fincap-review.js?v=20261012"></script>
-  <link rel="stylesheet" href="/assets/grant-factory.css?v=20260923">
+  <link rel="stylesheet" href="/assets/grant-factory.css?v=20261211">
   <script src="/assets/grant-factory-limits.js?v=20260917"></script>
   <script src="/assets/grant-factory-reading.js?v=20260923"></script>
   <script src="/assets/source-matches.js?v=20261023"></script>
-  <script src="/assets/grant-factory.js?v=20261012c"></script>
-  <script src="/assets/matching.js?v=20261023"></script>
+  <script src="/assets/grant-factory.js?v=20261211"></script>
+  <script src="/assets/matching.js?v=20261211"></script>
   <script src="/assets/alerts.js?v=20261023"></script>
   <script src="/assets/opportunity-workflow.js?v=20261023"></script>
   <script>
@@ -389,11 +389,15 @@ window.OA_CONFIG = {
       return scoreChunk([o.id], token);
     });
   }
+  // The headline is recalculated from the saved factor ratings with the
+  // current arithmetic (OAMatching.fromStored), so a scoring rule change
+  // reaches every saved score without a paid AI call.
   function fitFromScore(row) {
     var ineligible = row.eligibility_status === "INELIGIBLE";
+    var calc = window.OAMatching.fromStored(row);
     return {
-      headline: row.headline_score, rec: row.recommendation, factors: row.factors || [], confidence: row.confidence,
-      rubric_version: row.rubric_version, ineligible: ineligible,
+      headline: calc.headline, rec: ineligible ? row.recommendation : calc.recommendation || row.recommendation, factors: calc.factors.length ? calc.factors : row.factors || [], confidence: calc.confidence,
+      holds: calc.holds || [], rubric_version: row.rubric_version, ineligible: ineligible, stale: false,
       reasons: (row.eligibility_reasons || []).filter(function (r) { return ineligible || /^Unknown:/.test(r); })
     };
   }
@@ -494,9 +498,12 @@ window.OA_CONFIG = {
       if(state.org.id!==orgId)return;
       (data || []).forEach(function (row) {
         // Stale scores (profile or opportunity changed) and scores from an older
-        // rubric are not shown as current; they are re-scored.
-        if (row.source_stale || row.rubric_version !== window.OAMatching.RUBRIC_VERSION) { delete state.fit[row.opportunity_id]; return; }
-        state.fit[row.opportunity_id] = fitFromScore(row);
+        // rubric stay visible, marked as outdated. They are re-scored when the
+        // opportunity is opened, and pipeline cards are re-scored when the
+        // pipeline is shown, instead of re-buying every score at once.
+        var fit = fitFromScore(row);
+        fit.stale = !!row.source_stale || row.rubric_version !== window.OAMatching.RUBRIC_VERSION;
+        state.fit[row.opportunity_id] = fit;
       });
     });
   }
@@ -1094,7 +1101,25 @@ window.OA_CONFIG = {
     if (f.pending) return "Scoring…";
     if (f.ineligible) return "Not eligible";
     if (f.estimate) return f.rec || "Estimate";
+    if (f.stale) return (f.rec || "") + " · outdated";
+    if (f.holds && f.holds.length) return f.rec + " · " + f.holds[0].confirm.replace(/^Confirm/, "confirm");
     return f.rec;
+  }
+  // Re-scores outdated scores for the opportunities a person opens. Each one
+  // is one paid AI call, made once per session.
+  function refreshStale(ids) {
+    state.refreshing = state.refreshing || {};
+    var todo = ids.filter(function (id) { var f = state.fit[id]; return f && f.stale && !f.pending && !state.refreshing[id]; });
+    if (!todo.length || state.user.is_anonymous || !isSubscribed()) return 0;
+    todo.forEach(function (id) { state.refreshing[id] = true; state.fit[id].pending = true; });
+    sb.auth.getSession().then(function (s) {
+      var token = s.data.session && s.data.session.access_token;
+      if (!token) { todo.forEach(function (id) { state.fit[id].pending = false; }); return; }
+      var chunks = [];
+      for (var i = 0; i < todo.length; i += 15) chunks.push(todo.slice(i, i + 15));
+      return chunks.reduce(function (p, chunk) { return p.then(function () { return scoreChunk(chunk, token); }); }, Promise.resolve());
+    });
+    return todo.length;
   }
   // Estimates carry a "~" so they are never read as an AI Fit Score.
   function scoreNum(f) { return f.ineligible || f.headline == null ? "n/a" : (f.estimate ? "~" : "") + f.headline + "%"; }
@@ -1140,16 +1165,19 @@ window.OA_CONFIG = {
   function fitDetailHtml(f) {
     return '<div class="score-badge ' + (f.ineligible || f.headline == null ? "s-low" : scoreClass(f.headline)) + '" style="margin:6px 0 4px"><div class="score-num" style="font-size:2.4rem">' + scoreNum(f) + '</div><div class="score-rec">' + esc(scoreLabel(f)) + "</div></div>" +
       (f.confidence != null && !f.ineligible ? '<p class="hint">Confidence ' + Math.round(f.confidence * 100) + "%, the share of the rubric the available information could judge.</p>" : "") +
+      (f.stale && !f.pending ? '<p class="hint"><strong>Outdated:</strong> your profile or this opportunity changed since it was scored. It is being updated now.</p>' : "") +
+      ((f.holds || []).length && !f.ineligible ? '<p class="hint"><strong>Before you pursue:</strong> ' + f.holds.map(function (h) { return esc(h.confirm) + "."; }).join(" ") + ' The opportunity requires it and your profile does not show it yet. The score is not lowered for this; "Strongly pursue" waits until it is confirmed in your Organization profile.</p>' : "") +
       ((f.reasons || []).length ? '<ul class="hint" style="padding-left:18px">' + f.reasons.map(function (r) { return "<li>" + esc(r) + "</li>"; }).join("") + "</ul>" : "") +
       '<ul class="factors" style="padding:0">' +
       (f.factors || []).map(function (fc) {
-        if (fc.val == null) return "<li>" + esc(fc.label) + ": unknown" + (fc.required ? " (required)" : "") + (fc.reason ? '<br><span class="hint">' + esc(fc.reason) + "</span>" : "") + "</li>";
+        if (fc.val == null) return "<li>" + esc(fc.label) + ": unknown" + (fc.required ? " (required: confirm first)" : "") + (fc.reason ? '<br><span class="hint">' + esc(fc.reason) + "</span>" : "") + "</li>";
         return "<li>" + esc(fc.label) + ": " + fc.val + "%" + (fc.state ? " · " + esc(fc.state.toLowerCase()) : "") + '<i class="bar"><b style="width:' + fc.val + '%"></b></i>' + (fc.reason ? '<span class="hint">' + esc(fc.reason) + "</span>" : "") + "</li>";
       }).join("") +
       "</ul>";
   }
   function renderOppDetail(main) {
     var o = state.currentOpp;
+    refreshStale([o.id]);
     var f = currentFit(o);
     var inPipeline = state.pipeline.some(function (p) { return p.opportunity_id === o.id; });
     var qa = summaryQa(o);
@@ -1189,7 +1217,12 @@ window.OA_CONFIG = {
     state.grantFactoryIntent={orgId:state.org.id,pipelineItemId:p.id,prepareDraft:prepareDraft===true};
     state.currentPipelineItem=null;state.currentOpp=null;state.view='grant-factory';paint();
   }
+  // Pipeline cards still in play get current fit scores as soon as the board
+  // is shown; other outdated scores wait until they are opened.
+  var ACTIVE_STAGES = ["Ideas", "Reviewing", "Qualified", "Planning", "Writing"];
   function renderPipeline(main) {
+    var refreshed = refreshStale(state.pipeline.filter(function (p) { return p.opportunity_id && ACTIVE_STAGES.indexOf(p.stage) !== -1; }).map(function (p) { return p.opportunity_id; }));
+    if (refreshed) toast("Updating outdated fit scores for " + refreshed + " pipeline card" + (refreshed === 1 ? "" : "s") + ". Other scores update when you open them.");
     main.innerHTML =
       '<div class="topbar"><div><h1>Capture Pipeline</h1><p class="sub">Click a card to review it. Drag cards between stages.</p></div></div>' +
       pageGuide('pipeline') +
@@ -1204,7 +1237,7 @@ window.OA_CONFIG = {
         var reqs = state.requirements.filter(function (rq) { return rq.pipeline_item_id === p.id; });
         var reqBadge = reqs.length ? '<span class="pm" style="float:right">' + reqs.filter(function (rq) { return rq.status === "Complete"; }).length + "/" + reqs.length + "</span>" : "";
         var fit = state.fit[p.opportunity_id];
-        var fitText = fit && !fit.estimate && !fit.pending && !fit.ineligible && fit.headline != null ? fit.headline + "% fit" : "";
+        var fitText = fit && !fit.estimate && !fit.pending && !fit.ineligible && fit.headline != null ? fit.headline + "% fit" + (fit.stale ? " (outdated)" : (fit.holds || []).length ? " · " + fit.holds[0].confirm.replace(/^Confirm/, "confirm") : "") : fit && fit.pending ? "Updating fit…" : "";
         var c = el('<div class="pcard" draggable="true" data-id="' + p.id + '" title="Open to review"><span class="pt">' + esc(p.title) + "</span>" + reqBadge + '<span class="pm">' + [amt, fitText].filter(Boolean).map(esc).join(" · ") + "</span></div>");
         c.addEventListener("dragstart", function (e) { e.dataTransfer.setData("text/plain", p.id); c.classList.add("drag"); });
         c.addEventListener("dragend", function () { c.classList.remove("drag"); });
@@ -1283,6 +1316,7 @@ window.OA_CONFIG = {
 
   function renderPipelineItemDetail(main) {
     var p = state.currentPipelineItem;
+    if (p.opportunity_id) refreshStale([p.opportunity_id]);
     var o = pipelineOpp(p);
     var loadingOpp = o === null;
     o = o || {};
@@ -1546,7 +1580,7 @@ window.OA_CONFIG = {
   function renderProfile(main) {
     var o = state.org;
     main.innerHTML =
-      '<div class="topbar"><div><h1>Organization</h1><p class="sub">Updates here re-score your opportunities</p></div></div>' +
+      '<div class="topbar"><div><h1>Organization</h1><p class="sub">Changes here update fit scores: pipeline cards right away, other opportunities when you open them</p></div></div>' +
       pageGuide('profile') +
       renderBillingCard() +
       (state.user.is_anonymous || !state.user.email ? "" :
@@ -1559,7 +1593,9 @@ window.OA_CONFIG = {
       '<div class="two-col">' + field("p_areas", "Service areas", o.service_areas) + field("p_pops", "Target populations", o.target_populations) + "</div>" +
       area("p_programs", "Programs", o.programs) +
       field("p_keywords", "Keywords (comma separated)", (o.keywords || []).join(", ")) +
+      field("p_certs", "Tax status and certifications (for example 501(c)(3) public charity)", o.certifications) +
       '<div class="two-col">' + field("p_uei", "UEI", o.uei) + field("p_sam", "SAM status", o.sam_status) + "</div>" +
+      '<div id="gfProfile"></div>' +
       area("p_perf", "Past performance", o.past_performance) +
       '<div id="pfMsg"></div>' +
       '<button class="btn btn-primary" id="pfBtn" type="submit">Save changes</button>' +
@@ -1587,6 +1623,7 @@ window.OA_CONFIG = {
         target_populations: main.querySelector("#p_pops").value.trim(),
         programs: main.querySelector("#p_programs").value.trim(),
         keywords: kw,
+        certifications: main.querySelector("#p_certs").value.trim(),
         uei: main.querySelector("#p_uei").value.trim(),
         sam_status: main.querySelector("#p_sam").value.trim(),
         past_performance: main.querySelector("#p_perf").value.trim()
@@ -1595,10 +1632,50 @@ window.OA_CONFIG = {
         btn.disabled = false;
         if (r.error) { msg.innerHTML = '<p class="error">' + esc(r.error.message) + "</p>"; return; }
         state.org = r.data;
-        state.fit = {}; // recompute on next radar load
-        ensureFitScores().then(function () { msg.innerHTML = '<div class="notice">Saved. Opportunities re-scored.</div>'; });
+        // A profile change marks every saved score outdated. Outdated scores
+        // stay visible: pipeline cards are re-scored now, and the rest when
+        // each opportunity is opened, instead of buying every score again.
+        loadFitScores().then(function () {
+          var n = refreshStale(state.pipeline.filter(function (p) { return p.opportunity_id && ACTIVE_STAGES.indexOf(p.stage) !== -1; }).map(function (p) { return p.opportunity_id; }));
+          msg.innerHTML = '<div class="notice">Saved. ' + (n ? "Re-scoring " + n + " pipeline card" + (n === 1 ? "" : "s") + " now. " : "") + "Other opportunities are re-scored when you open them.</div>";
+        });
       });
     });
+    loadGrantFactoryProfile(main, o.id);
+  }
+  // Approved Grant Factory facts for the items fit scores check most often
+  // (501(c)(3) status, UEI, SAM). "Use" fills the form; nothing is saved
+  // until Save changes.
+  function loadGrantFactoryProfile(main, orgId) {
+    var box = main.querySelector("#gfProfile");
+    if (!box || state.user.is_anonymous) return;
+    sb.auth.getSession().then(function (session) {
+      var token = session.data.session && session.data.session.access_token;
+      if (!token) return null;
+      return fetch("/.netlify/functions/grant-factory", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token }, body: JSON.stringify({ action: "radar_profile", org_id: orgId }) })
+        .then(function (r) { return r.ok ? r.json() : null; });
+    }).then(function (data) {
+      if (!data || !box.isConnected || state.org.id !== orgId) return;
+      var input = { certifications: main.querySelector("#p_certs"), uei: main.querySelector("#p_uei"), sam_status: main.querySelector("#p_sam") };
+      var has = function (f) { var v = input[f.target].value.toLowerCase(); return !!v && v.indexOf(f.value.toLowerCase()) !== -1; };
+      var rows = (data.fields || []).filter(function (f) { return f.status === "FILLED" && f.value && !has(f); });
+      var missing = (data.fields || []).filter(function (f) { return f.status !== "FILLED" && !input[f.target].value.trim(); });
+      if (!rows.length && !missing.length) { box.innerHTML = ""; return; }
+      box.innerHTML = '<div class="notice" style="margin:0 0 14px"><strong>From Grant Factory</strong>' +
+        (rows.length ? '<p style="margin:.3rem 0">Approved facts that funders check for eligibility. Fit scores hold a strong match until your profile shows them.</p><ul style="margin:.2rem 0 .5rem;padding-left:18px">' +
+          rows.map(function (f) { return "<li><strong>" + esc(f.label) + ":</strong> " + esc(f.value) + (f.source ? ' <span class="hint">(' + esc(f.source) + ")</span>" : "") + "</li>"; }).join("") +
+          '</ul><button type="button" class="btn btn-ghost btn-sm" id="useGf">Use these values</button> <span class="hint">Then choose Save changes.</span>' : "") +
+        (missing.length ? '<p class="hint" style="margin:.4rem 0 0">Not in Grant Factory yet: ' + esc(missing.map(function (f) { return f.label; }).join(", ")) + ". Approve them in Grant Factory Truth Review, or type them here.</p>" : "") + "</div>";
+      var use = box.querySelector("#useGf");
+      if (use) use.onclick = function () {
+        rows.forEach(function (f) {
+          var el = input[f.target], v = el.value.trim();
+          el.value = f.target === "certifications" ? (v ? v + "; " : "") + f.value : f.value;
+          el.style.outline = "2px dashed #203c48";
+        });
+        use.disabled = true; use.textContent = "Added below. Choose Save changes.";
+      };
+    }).catch(function () {});
   }
   function field(id, label, val) { return '<div class="field"><label>' + esc(label) + '</label><input id="' + id + '" value="' + esc(val || "") + '" /></div>'; }
   function area(id, label, val) { return '<div class="field"><label>' + esc(label) + '</label><textarea id="' + id + '" rows="2">' + esc(val || "") + "</textarea></div>"; }
