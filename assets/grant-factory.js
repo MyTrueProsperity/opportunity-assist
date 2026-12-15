@@ -2733,13 +2733,15 @@
       d.querySelector('[data-action="entry-back"]').onclick=()=>{d.close();startApplication();};
       d.querySelector('[type="submit"]').textContent='Save and open workspace';
     }
-    async function openPipeline(itemId, draft=false) {
+    // note: the pipeline card's readiness in words (fix plan 4.1), so the
+    // workspace opens with the same state the card showed.
+    async function openPipeline(itemId, draft=false, note='') {
       message('Finding the public application and its questions…');
       s.app=await api('import_pipeline',{pipeline_item_id:itemId});
       s.strategyJob=null;s.strategyWatch++;
       s.tab='applications';s.appTab='questions';s.unsaved={};await refresh();
       if(draft&&s.app.questions.length&&!s.app.answers.some(a=>a.draft_text?.trim()))await prepareFirstDraft();
-      else message(!s.app.questions.length?'Application workspace opened. Review the source result, then correct its link or upload the complete application.':'Application workspace opened. Your saved answers are preserved.');
+      else message((note?'From Capture Pipeline: '+note+'. ':'')+(!s.app.questions.length?'Application workspace opened. Paste the questions, upload the application, or choose Draft now in the readiness panel.':'Application workspace opened. Your saved answers are preserved.'));
     }
     async function pipelinePicker() {
       let items=[],pageOffset=0,request=0,loading=false;
@@ -2829,7 +2831,7 @@
       setTimeout(() => URL.revokeObjectURL(url), 1500);
     }
     refresh().then(async()=>{
-      if(launchOptions.pipelineItemId){s.busy=true;try{await openPipeline(launchOptions.pipelineItemId,launchOptions.prepareDraft===true);}finally{s.busy=false;}}
+      if(launchOptions.pipelineItemId){s.busy=true;try{await openPipeline(launchOptions.pipelineItemId,launchOptions.prepareDraft===true,String(launchOptions.readiness||'').slice(0,300));}finally{s.busy=false;}}
     }).catch((e) => {
       if(s.data){s.firstDraftProgress=null;render();message(e.message,true);return;}
       main.innerHTML =

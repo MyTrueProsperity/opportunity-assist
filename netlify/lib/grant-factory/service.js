@@ -16,7 +16,7 @@ const Guidance = require("./writing-guidance");
 const History = require("./funder-history");
 const Conditions=require("./ai-conditions"),Feedback=require("./reviewer-register");
 const Readiness=require("./readiness"),Standard=require("./standard-questions"),Portals=require("./portals"),Intake=require("./question-intake");
-const Giving=require("./funder-giving"),Amount=require("./request-amount"),Profile=require("./portal-profile"),Core=require("./core-proposal"),Programs=require("./program-status"),Review=require("./fact-review");
+const Giving=require("./funder-giving"),Amount=require("./request-amount"),Profile=require("./portal-profile"),Core=require("./core-proposal"),Programs=require("./program-status"),Review=require("./fact-review"),Health=require("../../../assets/pipeline-health");
 const Requirements=require("./requirements"), Project=require("./project-model"), Proposal=require("./proposal-review"), Attachment=require("./attachment-review"), Eligibility=require("./eligibility");
 const { researchRules } = R;
 const { exportPackage } = require("./export");
@@ -783,6 +783,36 @@ function service(repo, ai, { dispatch = null, applicationFetch = null, givingLoa
       // Funding Radar's organization profile reuses approved facts for the
       // eligibility items fit scores check (fix plan 4.2): 501(c)(3) status,
       // public charity status, UEI and SAM. Read only; the person confirms.
+      // Fix plan 4.1: a readiness badge for each Capture Pipeline card from
+      // what Grant Factory knows: application link, login portal, questions
+      // loaded, and a giving-practice warning from the funder's own pages.
+      if (action === "pipeline_readiness") {
+        const [links, apps, questions] = await Promise.all([repo.pipelineLinks(ctx), repo.listApps(ctx), repo.questionRows(ctx)]);
+        const opps = new Map(links.opps.map((o) => [o.id, o])), programs = new Map(links.programs.map((p) => [p.id, p]));
+        const area = Profile.build(brain).fields.find((f) => f.id === "service_area");
+        const items = {};
+        let read = 0;
+        for (const item of links.items) {
+          const app = apps.find((a) => !a.deleted_at && (a.pipeline_item_id === item.id || (item.opportunity_id && a.opportunity_id === item.opportunity_id)));
+          const opp = opps.get(item.opportunity_id) || {}, program = programs.get(opp.funding_program_id) || {};
+          const imp = app?.application_import || null, own = app ? questions.filter((q) => q.application_id === app.id) : [];
+          const portal = imp?.portal?.name || [program.application_url, opp.source_url, program.source_url].filter(Boolean).map((u) => Portals.detect(u)).find(Boolean)?.name || null;
+          const link = program.application_url || imp?.status === "PUBLIC_APPLICATION_FOUND" || app?.source_document_id ? "FOUND" : portal ? "PORTAL" : "NONE";
+          let practice = null;
+          if (app?.source_document_id && area?.status === "FILLED" && read < 25) {
+            read++;
+            try {
+              const doc = await repo.document(ctx, app.source_document_id);
+              const p = Health.practice((doc.blocks || []).map((b) => ({ text: b.text, source: [doc.title, b.locator].filter(Boolean).join(" · ") })), { service_areas: area.value });
+              if (p && p.outside) practice = p;
+            } catch {}
+          }
+          items[item.id] = { application_id: app?.id || null, link, portal, questions: own.filter((q) => !q.standard_set && !q.template_id).length,
+            template_questions: own.filter((q) => q.template_id && !q.standard_set).length, standard_questions: own.filter((q) => q.standard_set).length,
+            updated_at: app?.updated_at || null, practice };
+        }
+        return { items };
+      }
       if (action === "radar_profile") {
         const fields = Profile.build(brain).fields;
         return { fields: [["tax_status", "certifications"], ["public_charity_status", "certifications"], ["uei", "uei"], ["sam_status", "sam_status"]].map(([id, target]) => {

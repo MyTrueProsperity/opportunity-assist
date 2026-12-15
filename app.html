@@ -138,6 +138,12 @@ label{display:block;font-weight:600;font-size:.85rem;margin:0 0 .3rem;color:var(
 .warn-note{background:#fff6e6;border:1px solid #f1d9a8;color:#6b4a00;border-radius:9px;padding:.65rem .9rem;font-size:.9rem;margin:0 0 18px}
 .pcard .pt{font-weight:600;color:var(--navy);display:block;margin-bottom:.2rem}
 .pcard .pm{color:var(--muted);font-size:.76rem}
+.pcard .pready{display:block;margin-top:.25rem}
+.pcard .pflags{display:flex;flex-wrap:wrap;gap:4px;margin-top:.35rem}
+.pcard .pflag{font-size:.72rem;border:1px dashed #8a6d1f;border-radius:6px;padding:1px 6px;color:#5a4614;background:#fffaf0}
+.pipeline-health{margin:0 0 16px;font-size:.9rem}
+.idle-list{list-style:none;padding:0;margin:.6rem 0}.idle-list li{padding:.35rem 0;border-top:1px solid var(--line)}
+.idle-list label{display:flex;gap:8px;align-items:flex-start}
 .col.over{outline:2px dashed var(--teal);outline-offset:-4px}
 
 .empty{color:var(--muted);text-align:center;padding:40px;background:var(--card);border:1px dashed var(--line);border-radius:var(--radius)}
@@ -171,6 +177,7 @@ input[type="checkbox"]{width:auto;flex:0 0 auto}
   <script src="/assets/source-matches.js?v=20261023"></script>
   <script src="/assets/grant-factory.js?v=20261211"></script>
   <script src="/assets/matching.js?v=20261211"></script>
+  <script src="/assets/pipeline-health.js?v=20261211"></script>
   <script src="/assets/alerts.js?v=20261023"></script>
   <script src="/assets/opportunity-workflow.js?v=20261023"></script>
   <script>
@@ -259,7 +266,21 @@ window.OA_CONFIG = {
   function daysUntil(d) {
     return window.OAOpportunityWorkflow.daysUntil(d);
   }
-  function currentFit(o){return window.OAOpportunityWorkflow.fit(state.org,o,state.fit[o.id]);}
+  function currentFit(o){return window.OAPipelineHealth.adjust(window.OAOpportunityWorkflow.fit(state.org,o,state.fit[o.id]),practiceFor(o));}
+  // A funder's stated giving practice (fix plan 4.3), read from the listing,
+  // the card's notes and the funder pages Grant Factory holds for it.
+  function practiceFor(o){
+    if(!o||!o.id||!state.org)return null;
+    var card=state.pipeline.filter(function(p){return p.opportunity_id===o.id;})[0];
+    var gf=card&&state.pipelineReadiness&&state.pipelineReadiness[card.id];
+    if(gf&&gf.practice)return gf.practice;
+    var a=o.ai_summary||{},key=o.id+'|'+(card&&card.notes||'')+'|'+(state.org.service_areas||'');
+    state.practiceCache=state.practiceCache||{};
+    if(key in state.practiceCache)return state.practiceCache[key];
+    var texts=[[o.summary,'Listing'],[o.requirements,'Listing requirements'],[o.geography,'Listing geography'],[a.who,'AI summary'],[a.criteria,'AI summary'],[card&&card.notes,'Card notes']]
+      .filter(function(x){return x[0];}).map(function(x){return {text:String(x[0]),source:x[1]};});
+    return (state.practiceCache[key]=window.OAPipelineHealth.practice(texts,state.org));
+  }
   function currentLeads(){return window.OAOpportunityWorkflow.candidates(state.org,state.opps,state.fit,state.pursueDecisions);}
   async function openMatchedOpportunity(id,orgId){
     if(!state.org||state.org.id!==orgId)return;
@@ -730,7 +751,7 @@ window.OA_CONFIG = {
       // Drop everything loaded for the previous organization before reloading.
       state.org = null; state.fit = {}; state.opps = []; state.pipeline = []; state.contracts = []; state.alertRules = [];
       state.requirements = []; state.pursueDecisions = {}; state.currentOpp = null; state.currentPipelineItem = null;
-      state.pipelineOpps = {}; state.notesDraft = {}; state.fincapShares = {};
+      state.pipelineOpps = {}; state.notesDraft = {}; state.fincapShares = {}; state.pipelineReadiness = {}; state.pipelineActivity = {}; state.pipelineContextFor = null; state.practiceCache = {};
       state.chat = []; state.subscription = null; state.view = "dashboard"; state.radarView = null;
       boot();
     });
@@ -1102,7 +1123,7 @@ window.OA_CONFIG = {
     if (f.ineligible) return "Not eligible";
     if (f.estimate) return f.rec || "Estimate";
     if (f.stale) return (f.rec || "") + " · outdated";
-    if (f.holds && f.holds.length) return f.rec + " · " + f.holds[0].confirm.replace(/^Confirm/, "confirm");
+    if (f.holds && f.holds.length) return f.rec + " · " + f.holds[0].confirm.replace(/^./, function (c) { return c.toLowerCase(); });
     return f.rec;
   }
   // Re-scores outdated scores for the opportunities a person opens. Each one
@@ -1166,6 +1187,7 @@ window.OA_CONFIG = {
     return '<div class="score-badge ' + (f.ineligible || f.headline == null ? "s-low" : scoreClass(f.headline)) + '" style="margin:6px 0 4px"><div class="score-num" style="font-size:2.4rem">' + scoreNum(f) + '</div><div class="score-rec">' + esc(scoreLabel(f)) + "</div></div>" +
       (f.confidence != null && !f.ineligible ? '<p class="hint">Confidence ' + Math.round(f.confidence * 100) + "%, the share of the rubric the available information could judge.</p>" : "") +
       (f.stale && !f.pending ? '<p class="hint"><strong>Outdated:</strong> your profile or this opportunity changed since it was scored. It is being updated now.</p>' : "") +
+      (f.practice_note ? '<p class="hint"><strong>Giving practice:</strong> ' + esc(f.practice_note) + (f.practice.quote ? " The funder says: \u201c" + esc(f.practice.quote) + "\u201d" : "") + (f.adjusted_from != null ? " (" + f.adjusted_from + "% before this adjustment)" : "") + "</p>" : "") +
       ((f.holds || []).length && !f.ineligible ? '<p class="hint"><strong>Before you pursue:</strong> ' + f.holds.map(function (h) { return esc(h.confirm) + "."; }).join(" ") + ' The opportunity requires it and your profile does not show it yet. The score is not lowered for this; "Strongly pursue" waits until it is confirmed in your Organization profile.</p>' : "") +
       ((f.reasons || []).length ? '<ul class="hint" style="padding-left:18px">' + f.reasons.map(function (r) { return "<li>" + esc(r) + "</li>"; }).join("") + "</ul>" : "") +
       '<ul class="factors" style="padding:0">' +
@@ -1214,8 +1236,58 @@ window.OA_CONFIG = {
 
   /* ---------- capture pipeline (kanban) ---------- */
   function openPipelineInGrantFactory(p,prepareDraft) {
-    state.grantFactoryIntent={orgId:state.org.id,pipelineItemId:p.id,prepareDraft:prepareDraft===true};
+    var ready=cardReadiness(p);
+    state.grantFactoryIntent={orgId:state.org.id,pipelineItemId:p.id,prepareDraft:prepareDraft===true,readiness:ready?ready.link+', '+ready.questions.replace(/^\u2713 /,''):''};
     state.currentPipelineItem=null;state.currentOpp=null;state.view='grant-factory';paint();
+  }
+  // Fix plan 4.1 and 4.5: what Grant Factory knows about each card (link,
+  // login portal, questions, giving practice) and each card's latest
+  // activity. Loaded once when the board opens; read only.
+  function loadPipelineContext(force) {
+    if (!state.org || state.user.is_anonymous) return Promise.resolve();
+    var orgId = state.org.id;
+    if (!force && state.pipelineContextFor === orgId) return Promise.resolve();
+    state.pipelineContextFor = orgId;
+    var activity = sb.from("opportunity_activity").select("pipeline_item_id, created_at").eq("org_id", orgId).not("pipeline_item_id", "is", null)
+      .order("created_at", { ascending: false }).limit(3000).then(function (r) {
+        if (r.error) throw r.error;
+        var last = {};
+        (r.data || []).forEach(function (a) { if (!last[a.pipeline_item_id]) last[a.pipeline_item_id] = a.created_at; });
+        if (state.org.id === orgId) state.pipelineActivity = last;
+      });
+    var readiness = sb.auth.getSession().then(function (session) {
+      var token = session.data.session && session.data.session.access_token;
+      if (!token) return null;
+      return fetch("/.netlify/functions/grant-factory", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token }, body: JSON.stringify({ action: "pipeline_readiness", org_id: orgId }) })
+        .then(function (r) { return r.ok ? r.json() : null; });
+    }).then(function (d) { if (d && state.org.id === orgId) { state.pipelineReadiness = d.items || {}; state.practiceCache = {}; } });
+    return Promise.all([activity.catch(function () {}), readiness.catch(function () {})]).then(function () {
+      if (state.org.id === orgId && state.view === "pipeline" && !state.currentPipelineItem) paint();
+    });
+  }
+  function cardReadiness(p) {
+    var r = state.pipelineReadiness && state.pipelineReadiness[p.id];
+    if (!r) return null;
+    var link = r.link === "FOUND" ? "\u2713 Application link" : r.portal ? "Login portal: " + r.portal : "No application link yet";
+    var questions = r.questions ? "\u2713 " + r.questions + " question" + (r.questions === 1 ? "" : "s") + " loaded" : r.template_questions ? r.template_questions + " template questions (confirm)" : "No questions yet";
+    return { link: link, questions: questions, inFactory: !!r.application_id, text: (r.application_id ? "" : "Not in Grant Factory yet \u00b7 ") + link + " \u00b7 " + questions };
+  }
+  function cardFlags(p, dupes) {
+    var o = state.opps.filter(function (x) { return x.id === p.opportunity_id; })[0] || (state.pipelineOpps[p.opportunity_id] || null);
+    var r = state.pipelineReadiness && state.pipelineReadiness[p.id];
+    var last = [p.updated_at, p.created_at, state.pipelineActivity && state.pipelineActivity[p.id], r && r.updated_at].filter(Boolean).sort().pop();
+    return window.OAPipelineHealth.flags(p, { opp: o || (p.opportunity_id ? { id: p.opportunity_id } : null), fit: o ? pipelineFit(o) : null, today: window.OAOpportunityWorkflow.day(), lastActivity: last, duplicateOf: dupes && dupes[p.id] });
+  }
+  // Cards under 60% fit need a reason to move into Qualified (fix plan 4.2).
+  // Returns the notes to save, false to stop, or null when no reason is needed.
+  function qualifyReason(item) {
+    if (window.OAPipelineHealth.hasReason(item)) return null;
+    var o = item.opportunity_id ? (state.opps.filter(function (x) { return x.id === item.opportunity_id; })[0] || state.pipelineOpps[item.opportunity_id]) : null;
+    var f = o ? pipelineFit(o) : null;
+    if (!window.OAPipelineHealth.needsReason(f)) return null;
+    var reason = window.prompt("\u201c" + window.OAPipelineHealth.cleanTitle(item.title) + "\u201d has a " + f.headline + "% fit. Cards under 60% need a reason to move into Qualified.\n\nWhy pursue it?");
+    if (!reason || !reason.trim()) { toast("Not moved. A card under 60% fit needs a reason to qualify.", true); return false; }
+    return (item.notes ? item.notes + "\n\n" : "") + window.OAPipelineHealth.reasonNote(f.headline, reason, window.OAOpportunityWorkflow.day());
   }
   // Pipeline cards still in play get current fit scores as soon as the board
   // is shown; other outdated scores wait until they are opened.
@@ -1223,28 +1295,48 @@ window.OA_CONFIG = {
   function renderPipeline(main) {
     var refreshed = refreshStale(state.pipeline.filter(function (p) { return p.opportunity_id && ACTIVE_STAGES.indexOf(p.stage) !== -1; }).map(function (p) { return p.opportunity_id; }));
     if (refreshed) toast("Updating outdated fit scores for " + refreshed + " pipeline card" + (refreshed === 1 ? "" : "s") + ". Other scores update when you open them.");
+    loadPipelineContext();
+    var H = window.OAPipelineHealth, dupes = H.duplicates(state.pipeline), flagsById = {}, counts = {};
+    state.pipeline.forEach(function (p) { var fl = cardFlags(p, dupes); flagsById[p.id] = fl; fl.forEach(function (x) { counts[x.label.replace(/\d+ days/, "60+ days")] = (counts[x.label.replace(/\d+ days/, "60+ days")] || 0) + 1; }); });
+    var idle = state.pipeline.filter(function (p) { return flagsById[p.id].some(function (x) { return x.kind === "IDLE" || x.kind === "LOW_FIT"; }); });
+    var look = Object.keys(counts);
     main.innerHTML =
       '<div class="topbar"><div><h1>Capture Pipeline</h1><p class="sub">Click a card to review it. Drag cards between stages.</p></div></div>' +
       pageGuide('pipeline') +
+      H.board(state.pipeline).map(function (n) { return '<div class="warn-note">' + esc(n.detail) + "</div>"; }).join("") +
+      (look.length ? '<div class="card pipeline-health"><strong>Needs a look:</strong> ' + look.map(function (k) { return esc(k) + " (" + counts[k] + ")"; }).join(" \u00b7 ") +
+        ' <label class="hint" style="display:inline-flex;gap:6px;align-items:center;margin-left:10px"><input type="checkbox" id="needsLook"' + (state.pipelineNeedsLook ? " checked" : "") + "> Show only these cards</label>" +
+        (idle.length ? ' <button type="button" class="btn btn-ghost btn-sm" id="reviewIdle">Review ' + idle.length + " Qualified card" + (idle.length === 1 ? "" : "s") + " to archive</button>" : "") +
+        '<div id="idlePanel"></div></div>' : "") +
       (state.pipeline.length ? '<div class="board" id="board"></div>' : '<div class="empty">Your pipeline is empty. Add opportunities from the Funding Radar.</div>');
     if (!state.pipeline.length) return;
+    var needsLook = main.querySelector("#needsLook");
+    if (needsLook) needsLook.onchange = function () { state.pipelineNeedsLook = needsLook.checked; paint(); };
+    var reviewIdle = main.querySelector("#reviewIdle");
+    if (reviewIdle) reviewIdle.onclick = function () { renderIdlePanel(main.querySelector("#idlePanel"), idle, flagsById); };
     var board = main.querySelector("#board");
     STAGES.forEach(function (stage) {
-      var items = state.pipeline.filter(function (p) { return p.stage === stage; });
+      var items = state.pipeline.filter(function (p) { return p.stage === stage && (!state.pipelineNeedsLook || flagsById[p.id].length); });
       var col = el('<div class="col" data-stage="' + esc(stage) + '"><h3>' + esc(stage) + '<span class="col-count">' + items.length + "</span></h3></div>");
       items.forEach(function (p) {
         var amt = p.opportunities && p.opportunities.funding_amount_label ? p.opportunities.funding_amount_label : "";
         var reqs = state.requirements.filter(function (rq) { return rq.pipeline_item_id === p.id; });
         var reqBadge = reqs.length ? '<span class="pm" style="float:right">' + reqs.filter(function (rq) { return rq.status === "Complete"; }).length + "/" + reqs.length + "</span>" : "";
-        var fit = state.fit[p.opportunity_id];
-        var fitText = fit && !fit.estimate && !fit.pending && !fit.ineligible && fit.headline != null ? fit.headline + "% fit" + (fit.stale ? " (outdated)" : (fit.holds || []).length ? " · " + fit.holds[0].confirm.replace(/^Confirm/, "confirm") : "") : fit && fit.pending ? "Updating fit…" : "";
-        var c = el('<div class="pcard" draggable="true" data-id="' + p.id + '" title="Open to review"><span class="pt">' + esc(p.title) + "</span>" + reqBadge + '<span class="pm">' + [amt, fitText].filter(Boolean).map(esc).join(" · ") + "</span></div>");
+        var cardOpp = state.opps.filter(function (x) { return x.id === p.opportunity_id; })[0] || state.pipelineOpps[p.opportunity_id];
+        var fit = cardOpp ? pipelineFit(cardOpp) : state.fit[p.opportunity_id];
+        var fitText = fit && !fit.estimate && !fit.pending && !fit.ineligible && fit.headline != null ? fit.headline + "% fit" + (fit.adjusted_from != null ? " (lowered from " + fit.adjusted_from + "%)" : "") + (fit.stale ? " (outdated)" : (fit.holds || []).length ? " · " + fit.holds[0].confirm.replace(/^./, function (c) { return c.toLowerCase(); }) : "") : fit && fit.pending ? "Updating fit…" : "";
+        var ready = ["Qualified", "Planning", "Writing"].indexOf(p.stage) !== -1 ? cardReadiness(p) : null;
+        var fl = flagsById[p.id];
+        var c = el('<div class="pcard" draggable="true" data-id="' + p.id + '" title="' + esc(p.title) + '"><span class="pt">' + esc(H.cleanTitle(p.title)) + "</span>" + reqBadge + '<span class="pm">' + [amt, fitText].filter(Boolean).map(esc).join(" · ") + "</span>" +
+          (ready ? '<span class="pm pready">' + esc(ready.text) + "</span>" : "") +
+          (fl.length ? '<span class="pflags">' + fl.map(function (x) { return '<span class="pflag" title="' + esc(x.detail) + '">\u2691 ' + esc(x.label) + "</span>"; }).join("") + "</span>" : "") + "</div>");
         c.addEventListener("dragstart", function (e) { e.dataTransfer.setData("text/plain", p.id); c.classList.add("drag"); });
         c.addEventListener("dragend", function () { c.classList.remove("drag"); });
         c.addEventListener("click", function (e) { if (c.classList.contains("drag")) return; state.currentPipelineItem = p; paint(); });
         if(['Qualified','Planning'].indexOf(p.stage)!==-1){
           var launch=el('<button type="button" class="btn btn-ghost btn-sm" title="Open the application workspace. Importing does not start paid drafting.">Open in Grant Factory</button>');
           launch.addEventListener('click',function(e){e.stopPropagation();openPipelineInGrantFactory(p);});c.appendChild(launch);
+          if(ready&&ready.inFactory)launch.textContent='Open application';
         }
         col.appendChild(c);
       });
@@ -1261,15 +1353,20 @@ window.OA_CONFIG = {
   function moveCard(id, stage) {
     var item = state.pipeline.filter(function (p) { return p.id === id; })[0];
     if (!item || item.stage === stage) return;
-    var oldStage = item.stage;
+    var notes = stage === "Qualified" ? qualifyReason(item) : null;
+    if (notes === false) { paint(); return; }
+    var oldStage = item.stage, oldNotes = item.notes;
     item.stage = stage;
+    if (notes) item.notes = notes;
     paint();
-    sb.from("pipeline_items").update({ stage: stage, updated_at: new Date().toISOString() }).eq("id", id).then(function (r) {
+    var patch = { stage: stage, updated_at: new Date().toISOString() };
+    if (notes) patch.notes = notes;
+    sb.from("pipeline_items").update(patch).eq("id", id).then(function (r) {
       // The move was shown optimistically; put the card back if it did not save.
-      if (r.error) { item.stage = oldStage; paint(); alert(r.error.message); return; }
+      if (r.error) { item.stage = oldStage; item.notes = oldNotes; paint(); alert(r.error.message); return; }
       logActivity({
         opportunity_id: item.opportunity_id, pipeline_item_id: id, action: "stage_changed",
-        detail: oldStage + " \u2192 " + stage, old_value: { stage: oldStage }, new_value: { stage: stage }
+        detail: oldStage + " \u2192 " + stage + (notes ? " (" + notes.slice(notes.lastIndexOf(window.OAPipelineHealth.REASON_MARK)) + ")" : ""), old_value: { stage: oldStage }, new_value: { stage: stage }
       });
     });
   }
@@ -1303,7 +1400,7 @@ window.OA_CONFIG = {
   // eligibility barrier, else the local estimate (labelled as an estimate).
   function pipelineFit(o) {
     if (!o || !o.id) return null;
-    return window.OAOpportunityWorkflow.fit(state.org,o,state.fit[o.id]||computeFit(state.org,o));
+    return window.OAPipelineHealth.adjust(window.OAOpportunityWorkflow.fit(state.org,o,state.fit[o.id]||computeFit(state.org,o)),practiceFor(o));
   }
   // Deadlines are calendar dates. Read them as local midnight so the count
   // matches the date shown; new Date("YYYY-MM-DD") is UTC midnight, which
@@ -1367,17 +1464,26 @@ window.OA_CONFIG = {
         (decision.system_recommendation ? ", system recommended \u201c" + esc(decision.system_recommendation) + "\u201d" + (decision.system_confidence != null ? " at " + esc(decision.system_confidence) + "%" : "") : "") + "</p>"
       : "";
     decisionLine += shareLine(p.opportunity_id);
+    // Fix plan 4.2 to 4.5: what needs a look on this card, with the fix.
+    var healthFlags = cardFlags(p, window.OAPipelineHealth.duplicates(state.pipeline)), ready = cardReadiness(p);
+    var healthCard = !healthFlags.length && !ready ? "" :
+      '<div class="card"><h2>Needs a look</h2>' +
+      (ready ? '<p class="hint" style="margin:0 0 .5rem">Grant Factory: ' + esc(ready.text) + "</p>" : "") +
+      (healthFlags.length ? '<ul style="padding-left:18px;margin:.2rem 0 .6rem">' + healthFlags.map(function (x) { return "<li><strong>" + esc(x.label) + ":</strong> " + esc(x.detail) + "</li>"; }).join("") + "</ul>" : '<p class="hint" style="margin:0">Nothing else to flag.</p>') +
+      (healthFlags.some(function (x) { return x.kind === "LOW_FIT"; }) ? '<button type="button" class="btn btn-ghost btn-sm" id="recordReason">Record a reason</button> ' : "") +
+      (healthFlags.some(function (x) { return x.kind === "IDLE" || x.kind === "LOW_FIT" || x.kind === "STALE"; }) ? '<button type="button" class="btn btn-ghost btn-sm" id="archiveItem">Archive</button>' : "") +
+      "</div>";
 
     main.innerHTML =
       '<span class="back" id="back">\u2190 Back to Capture Pipeline</span>' +
-      '<div class="topbar"><div><h1>' + esc(p.title) + '</h1><p class="sub">' + facts.map(esc).join(" \u00b7 ") + "</p></div>" +
+      '<div class="topbar"><div><h1 title="' + esc(p.title) + '">' + esc(window.OAPipelineHealth.cleanTitle(p.title)) + '</h1><p class="sub">' + facts.map(esc).join(" \u00b7 ") + "</p></div>" +
       '<div class="stage-pick"><label for="stageSel">Stage</label><select id="stageSel">' + STAGES.map(function (s) { return '<option value="' + esc(s) + '"' + (s === p.stage ? " selected" : "") + ">" + esc(s) + "</option>"; }).join("") + "</select></div>" +
       "</div>" +
       pageGuide('pipeline-item') +
       (barriers.length ? '<div class="warn-note"><strong>Check before investing time:</strong> ' + barriers.map(esc).join(" ") + "</div>" : "") +
       '<div class="detail-grid">' +
       '<div class="stack">' +
-      reviewCard +
+      reviewCard + healthCard +
       (['Qualified','Planning'].indexOf(p.stage)!==-1 ? '<div class="card"><h2>Prepare this application</h2><p class="hint">Find or upload the complete current application in Grant Factory. Importing does not start paid drafting; choose Prepare first draft when ready.</p><button type="button" class="btn btn-primary" id="pipelineToGrantFactory">Open in Grant Factory</button></div>' : '') +
       summaryCard +
       // Once an item is qualified, Grant Factory reads the application's own
@@ -1406,13 +1512,29 @@ window.OA_CONFIG = {
 
     main.querySelector("#back").addEventListener("click", function () { state.currentPipelineItem = null; paint(); });
     main.querySelector("#stageSel").addEventListener("change", function (e) { moveCard(p.id, e.target.value); state.currentPipelineItem = state.pipeline.filter(function (x) { return x.id === p.id; })[0]; });
+    var recordReason = main.querySelector("#recordReason");
+    if (recordReason) recordReason.onclick = function () {
+      var fit = f && f.headline != null ? f.headline : "";
+      var reason = window.prompt("Why keep \u201c" + window.OAPipelineHealth.cleanTitle(p.title) + "\u201d in Qualified at " + fit + "% fit?");
+      if (!reason || !reason.trim()) return;
+      var text = (p.notes ? p.notes + "\n\n" : "") + window.OAPipelineHealth.reasonNote(fit, reason, window.OAOpportunityWorkflow.day());
+      sb.from("pipeline_items").update({ notes: text, updated_at: new Date().toISOString() }).eq("id", p.id).then(function (r) {
+        if (r.error) return toast(r.error.message, true);
+        p.notes = text; delete state.notesDraft[p.id];
+        logActivity({ opportunity_id: p.opportunity_id, pipeline_item_id: p.id, action: "notes_updated", detail: "Recorded a reason to keep a card under 60% fit in Qualified" });
+        toast("Reason recorded in the card's notes."); paint();
+      });
+    };
+    var archiveItem = main.querySelector("#archiveItem");
+    if (archiveItem) archiveItem.onclick = function () { passPipelineItem(p, f, this); };
     if (inReview) {
       main.querySelector("#qualifyItem").addEventListener("click", function () { moveCard(p.id, "Qualified"); });
       var qualifyFactory=main.querySelector('#qualifyFactory');if(qualifyFactory)qualifyFactory.onclick=async function(){
         var o=pipelineOpp(p);if(!o||!window.OAOpportunityWorkflow.current(state.org,o,state.fit[o.id]))return toast('Verify a current eligible cycle before opening Grant Factory.',true);
-        qualifyFactory.disabled=true;var orgId=state.org.id;
-        var r=await sb.from('pipeline_items').update({stage:'Qualified',updated_at:new Date().toISOString()}).eq('id',p.id).eq('org_id',orgId);
-        if(r.error){qualifyFactory.disabled=false;return toast(r.error.message,true);}if(state.org.id!==orgId)return;p.stage='Qualified';
+        var notes=qualifyReason(p);if(notes===false)return;
+        qualifyFactory.disabled=true;var orgId=state.org.id,patch={stage:'Qualified',updated_at:new Date().toISOString()};if(notes)patch.notes=notes;
+        var r=await sb.from('pipeline_items').update(patch).eq('id',p.id).eq('org_id',orgId);
+        if(r.error){qualifyFactory.disabled=false;return toast(r.error.message,true);}if(state.org.id!==orgId)return;p.stage='Qualified';if(notes)p.notes=notes;
         await logActivity({org_id:orgId,opportunity_id:p.opportunity_id,pipeline_item_id:p.id,action:'stage_changed',detail:'Qualified after review, opening Grant Factory'});openPipelineInGrantFactory(p,false);
       };
       main.querySelector("#passItem").addEventListener("click", function () { passPipelineItem(p, f, this); });
@@ -1481,6 +1603,59 @@ window.OA_CONFIG = {
   // timeline is re-homed to the opportunity first (deleting the card would
   // otherwise cascade it away), and the opportunity stays reconsiderable
   // from Funding Radar, the same as a Pass on the dashboard.
+  // Records a pass and takes the card off the board. History is kept and the
+  // opportunity can be added back from Funding Radar.
+  function archivePipelineItem(p, f) {
+    f = f || {};
+    return sb.from("pursue_decisions").insert({
+      org_id: state.org.id, opportunity_id: p.opportunity_id, pipeline_item_id: p.id,
+      system_recommendation: f.rec || null, system_confidence: f.headline || null,
+      decision: "pass", decided_by: state.user.id
+    }).select().single().then(function (r) {
+      if (r.error) throw r.error;
+      if (p.opportunity_id) state.pursueDecisions[p.opportunity_id] = r.data;
+      return sb.from("opportunity_activity").update({ pipeline_item_id: null }).eq("pipeline_item_id", p.id);
+    }).then(function (r) {
+      if (r.error) throw r.error;
+      return sb.from("pipeline_items").delete().eq("id", p.id);
+    }).then(function (r) {
+      if (r.error) throw r.error;
+      state.pipeline = state.pipeline.filter(function (x) { return x.id !== p.id; });
+      state.requirements = state.requirements.filter(function (rq) { return rq.pipeline_item_id !== p.id; });
+      delete state.notesDraft[p.id];
+    });
+  }
+  // Fix plan 4.5: idle and low-fit Qualified cards, archived together after
+  // one confirmation.
+  function renderIdlePanel(box, cards, flagsById) {
+    if (!box) return;
+    box.innerHTML = '<p class="hint" style="margin:.6rem 0 0">Archiving records a pass for your organization and takes the card off the board. Its history is kept, and you can add it back from Funding Radar.</p>' +
+      '<ul class="idle-list">' + cards.map(function (p) {
+        return '<li><label><input type="checkbox" value="' + esc(p.id) + '"><span><strong>' + esc(window.OAPipelineHealth.cleanTitle(p.title)) + "</strong><br><span class=\"hint\">" +
+          esc(flagsById[p.id].filter(function (x) { return x.kind === "IDLE" || x.kind === "LOW_FIT"; }).map(function (x) { return x.label; }).join(" \u00b7 ")) + "</span></span></label></li>";
+      }).join("") + "</ul>" +
+      '<button type="button" class="btn btn-primary btn-sm" id="archiveIdle">Archive selected</button> <span class="hint" id="archiveMsg"></span>';
+    box.querySelector("#archiveIdle").onclick = function () {
+      var btn = this, picked = cards.filter(function (p) { return box.querySelector('input[value="' + p.id + '"]').checked; });
+      if (!picked.length) { box.querySelector("#archiveMsg").textContent = "Select the cards to archive first."; return; }
+      if (!window.confirm("Archive " + picked.length + " card" + (picked.length === 1 ? "" : "s") + "?\n\nEach is recorded as a pass for your organization and leaves the Capture Pipeline. History is kept, and you can add any of them back from Funding Radar.")) return;
+      btn.disabled = true;
+      var done = 0;
+      picked.reduce(function (chain, p) {
+        return chain.then(function () {
+          var o = state.opps.filter(function (x) { return x.id === p.opportunity_id; })[0];
+          return archivePipelineItem(p, o ? pipelineFit(o) : null).then(function () {
+            done++;
+            return logActivity({ opportunity_id: p.opportunity_id, action: "archived", detail: "Archived from Qualified: " + (flagsById[p.id] || []).map(function (x) { return x.label; }).join(", ") });
+          });
+        });
+      }, Promise.resolve()).then(function () {
+        toast("Archived " + done + " card" + (done === 1 ? "" : "s") + ".");
+      }).catch(function (e) {
+        toast("Archived " + done + " before an error: " + e.message, true);
+      }).finally(function () { paint(); });
+    };
+  }
   function passPipelineItem(p, f, btn) {
     if (!window.confirm("Pass on “" + p.title + "”?\n\nIt will leave the Capture Pipeline. The decision and its history are kept, and you can add it back from Funding Radar later.")) return;
     btn.disabled = true;

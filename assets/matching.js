@@ -191,5 +191,5 @@
     return !!fit && !fit.estimate && !fit.pending && !fit.ineligible && !fit.stale && !(fit.holds && fit.holds.length) && fit.rubric_version === RUBRIC_VERSION && fit.headline != null && fit.headline >= STRONG && (fit.confidence == null || fit.confidence >= 0.6);
   }
 
-  return { RUBRIC_VERSION: RUBRIC_VERSION, STRONG: STRONG, REVIEW: REVIEW, FACTORS: FACTORS, STATES: STATES, statesIn: statesIn, eligibility: eligibility, computeHeadline: computeHeadline, fromStored: fromStored, confirmText: confirmText, HOLDABLE: HOLDABLE, isStrong: isStrong, estimate: estimate };
+  return { RUBRIC_VERSION: RUBRIC_VERSION, STRONG: STRONG, REVIEW: REVIEW, FACTORS: FACTORS, STATES: STATES, statesIn: statesIn, eligibility: eligibility, computeHeadline: computeHeadline, fromStored: fromStored, US: US, confirmText: confirmText, HOLDABLE: HOLDABLE, isStrong: isStrong, estimate: estimate };
 });

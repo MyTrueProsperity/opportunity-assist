@@ -34,7 +34,7 @@ function harness(rows) {
   const context = { window, document: { getElementById() { return {}; }, createElement() { return { innerHTML: "", content: { firstChild: {} } }; } }, console, Promise, Set, fetch, alert() {} };
   vm.runInNewContext(code, context);
   const app = window.testApp;
-  Object.assign(app.state, { org: { id: ORG }, user: { id: "u1" }, subscription: { status: "active" }, view: "settings", pipeline: [], opps: [] });
+  Object.assign(app.state, { org: { id: ORG }, user: { id: "u1" }, subscription: { status: "active" }, view: "none", pipeline: [], opps: [] });
   return { app, scored };
 }
 const settle = () => new Promise((r) => setTimeout(r, 20));

@@ -13,7 +13,7 @@
 // This model only decides whether a first draft may be written. Final approval
 // and export keep every existing check in core.qa.
 const C=require('./core'),Conditions=require('./ai-conditions'),First=require('./first-draft'),
-  Eligibility=require('./eligibility'),Standard=require('./standard-questions'),Portals=require('./portals'),Amount=require('./request-amount'),Profile=require('./portal-profile'),Programs=require('./program-status');
+  Eligibility=require('./eligibility'),Standard=require('./standard-questions'),Portals=require('./portals'),Amount=require('./request-amount'),Profile=require('./portal-profile'),Programs=require('./program-status'),Health=require('../../../assets/pipeline-health');
 const VERSION='GRANT_READINESS_2026-12-07';
 const DONE='DONE',SUGGESTED='SUGGESTED',BLOCKER='BLOCKER';
 const DAY=86400000;
@@ -124,7 +124,24 @@ function deadlineItem(app,now){
   const days=Math.max(0,Math.round((midnight(d)-midnight(now))/DAY));
   return [DONE,day(d)+' ('+days+' day'+(days===1?'':'s')+' away)'];
 }
-function eligibilityItem(app,brain,now){
+// Fix plan 4.3: a funder's stated giving practice ("primarily supporting
+// organizations in Milwaukee and Palm Beach") outside the organization's
+// service area is a warning, never a stop.
+function givingPractice(brain,reading){
+  const area=Profile.build(brain).fields.find(f=>f.id==='service_area');
+  if(area?.status!=='FILLED')return null;
+  const texts=(reading?.blocks||[]).map(b=>({text:b.text,source:[b.title,b.locator].filter(Boolean).join(' · ')}));
+  const p=Health.practice(texts,{service_areas:area.value});
+  return p&&p.outside?p:null;
+}
+function eligibilityItem(app,brain,now,reading){
+  const practice=givingPractice(brain,reading);
+  const note=practice?' Giving practice: the funder mostly supports '+listOf(practice.places,'and')+'; your service area is '+practice.service_area+'. Not excluded; expect a lower fit.':'';
+  const [status,detail,fix]=eligibilityRules(app,brain,now);
+  if(!note||status===BLOCKER)return [status,detail,fix];
+  return [SUGGESTED,detail+note,fix||{tab:'strategy',label:'Open eligibility'}];
+}
+function eligibilityRules(app,brain,now){
   const fix={tab:'strategy',label:'Open eligibility'};
   const rules=C.eligibility(app.content.eligibility,C.authorizedFacts(brain,app.id)).map(r=>Eligibility.effective(r,brain,app.id));
   const failed=rules.filter(r=>r.status==='FAIL');
@@ -144,7 +161,7 @@ function evaluate(app,brain,reading=null,{now=new Date()}={}){
   add('facts','Key facts',factsItem(app,brain));
   add('portal','Portal basics',portalItem(app,brain));
   add('deadline','Deadline',deadlineItem(app,now));
-  add('eligibility','Eligibility',eligibilityItem(app,brain,now));
+  add('eligibility','Eligibility',eligibilityItem(app,brain,now,reading));
   const blockers=items.filter(i=>i.status===BLOCKER);
   return {version:VERSION,items,can_draft:blockers.length===0,blockers,
     suggested:items.filter(i=>i.status===SUGGESTED).length,
@@ -152,4 +169,4 @@ function evaluate(app,brain,reading=null,{now=new Date()}={}){
 }
 // Notes that travel with the draft: every item that still needs a glance.
 function flags(result){return result.items.filter(i=>i.status===SUGGESTED).map(({id,label,detail})=>({id,label,detail}));}
-module.exports={VERSION,DONE,SUGGESTED,BLOCKER,evaluate,flags,deadlineDate};
+module.exports={VERSION,DONE,SUGGESTED,BLOCKER,evaluate,flags,deadlineDate,givingPractice};
