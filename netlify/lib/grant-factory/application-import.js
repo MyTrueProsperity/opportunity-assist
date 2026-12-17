@@ -151,7 +151,7 @@ function publicLoader(maxTextChars){
 }
 async function discover(opportunity,load=null){
   const fetcher=load||publicLoader(MAX_CHARS);
-  const queue=[],visited=new Set(),attempts=[];let entryUrl=null,portal=null;const start=Date.now();
+  const queue=[],visited=new Set(),attempts=[];let entryUrl=null,portal=null,overview=null;const start=Date.now();
   // A login portal is recognized from its address and never fetched: a public
   // request cannot reach questions behind a sign-in.
   const notePortal=(url,foundOn=null)=>{const p=Portals.detect(url);if(!p)return false;if(!portal){const t=Portals.templateFor([url,foundOn]);portal={id:p.id,name:p.name,url:publicUrl(url)||null,found_on:foundOn,template_id:t?.id||null};}return true;};
@@ -160,6 +160,10 @@ async function discover(opportunity,load=null){
     const url=queue.shift();if(visited.has(url)){n--;continue;}visited.add(url);
     try{
       const page=await fetcher(url);safeUrl(page.url);
+      // The first public page read (usually the funder's overview) is kept so
+      // the AI-policy scan and the giving-practice check have the funder's
+      // own words even when the application itself is behind a login.
+      if(!overview){const text=String(page.raw?pageText(page.raw):page.text||'').replace(/\n{3,}/g,'\n\n').trim();if(text.length>=200)overview={url:publicUrl(page.url)||publicUrl(url),title:String(page.title||'').slice(0,200),text:text.slice(0,MAX_CHARS)};}
       for(const l of page.links||[])notePortal(l.url,publicUrl(page.url)||url);
       const applicationLinks=(page.links||[]).filter(l=>/application|proposal|questionnaire/i.test(l.text)&&!/login|sign[ -]?in|archive|previous|sample|guidelines|eligibility|faq/i.test(l.text)).map(l=>publicUrl(l.url)).filter(Boolean);
       if(opportunity.identity_unresolved||new Set(applicationLinks).size>1){attempts.push(attempt(url,issue('PROGRAM_SELECTION_REQUIRED','Select the intended grant program and cycle.')));break;}
@@ -168,8 +172,8 @@ async function discover(opportunity,load=null){
       for(const l of links){try{const next=safeUrl(l.url);if(!Portals.detect(next)&&!visited.has(next)&&!queue.includes(next))queue.push(next);}catch{}}
     }catch(e){attempts.push(attempt(url,e));}
   }
-  if(portal){const d=diagnosis({failure_code:'LOGIN_PORTAL',portal});return {status:'NEEDS_UPLOAD',failure_code:d.code,portal,url:entryUrl,attempts,warnings:[d.message+' Nothing has been submitted.']};}
-  const d=diagnosis({attempts});return {status:'NEEDS_UPLOAD',failure_code:d.code,url:entryUrl,attempts,warnings:[d.message+' Nothing has been submitted.']};
+  if(portal){const d=diagnosis({failure_code:'LOGIN_PORTAL',portal});return {status:'NEEDS_UPLOAD',failure_code:d.code,portal,url:entryUrl,attempts,overview,warnings:[d.message+' Nothing has been submitted.']};}
+  const d=diagnosis({attempts});return {status:'NEEDS_UPLOAD',failure_code:d.code,url:entryUrl,attempts,overview,warnings:[d.message+' Nothing has been submitted.']};
 }
 function pipelineApplicationId(org,item){const h=C.hash('grant-factory/pipeline/'+org+'/'+item).slice(0,32);return h.slice(0,8)+'-'+h.slice(8,12)+'-5'+h.slice(13,16)+'-a'+h.slice(17,20)+'-'+h.slice(20);}
 module.exports={discover,analyze,formQuestions,pageText,safeUrl,publicUrl,metadata,diagnosis,pipelineApplicationId,MAX_CHARS,MAX_PAGES,publicLoader};

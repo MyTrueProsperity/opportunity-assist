@@ -44,6 +44,7 @@ const DOCUMENT_TYPES = [
   "IMPACT_REPORT",
   "OUTCOME_REPORT",
   "GRANT_APPLICATION",
+  "FUNDER_PAGE",
   "GRANT_REPORT",
   "LETTER_OF_SUPPORT",
   "MOU",
@@ -316,7 +317,24 @@ function service(repo, ai, { dispatch = null, applicationFetch = null, givingLoa
       const d=Import.diagnosis(receipt);
       app.content.inputs=[...(app.content.inputs||[]).filter(i=>i.origin!=='APPLICATION_IMPORT'),{id:C.randomUUID(),origin:'APPLICATION_IMPORT',status:'OPEN',prompt:receipt.warnings[0],reason:d.title}];
     }
+    if(!candidate)brain=await keepFunderPage(ctx,brain,app,found.overview);
     return {brain,accepted:!!candidate};
+  }
+  // A public copy of the funder's page, read during import, kept as a funder
+  // document (never mined for organization facts). It feeds the AI-policy
+  // scan, the giving-practice check and the funder reading.
+  async function keepFunderPage(ctx,brain,app,page){
+    if(!page?.text||!page.url)return brain;
+    const body='SOURCE: '+page.url+'\nCOPIED: '+C.now().slice(0,10)+(page.title?'\nTITLE: '+page.title:'')+'\n\n'+page.text;
+    const sha=C.hash(page.text),old=brain.documents.find(d=>d.id===app.content.funder_page_document_id);
+    if(old&&old.funder_page_sha256===sha)return brain;
+    try{
+      const doc=await upload(ctx,brain,{filename:'funder-page.txt',title:(app.content.funder_name||app.content.grant_program_name||'Funder')+' funder page (public copy)',document_type:'FUNDER_PAGE',base64:Buffer.from(body.slice(0,2_900_000),'utf8').toString('base64')},
+        {sensitivity_level:'PUBLIC',source_url:page.url,funder_page_sha256:sha});
+      brain=await repo.brain(ctx);
+      if(doc.extraction_status==='COMPLETE')app.content.funder_page_document_id=doc.id;
+    }catch(e){if(process.env.GF_DEBUG)console.error('keepFunderPage',e);}
+    return brain;
   }
   async function draftQuestion(ctx,brain,app,q,existing,preliminary=false) {
         const reading = await G.load(repo,ctx,brain,app);
@@ -568,7 +586,8 @@ function service(repo, ai, { dispatch = null, applicationFetch = null, givingLoa
       return await fail("FAILED", e.status && e.status < 500 ? e.message : "Strategy generation failed. Nothing was saved; generate again.");
     }
   }
-  async function upload(ctx, brain, body) {
+  // internal: fields set by the service itself (never from a request body).
+  async function upload(ctx, brain, body, internal = {}) {
     const filename = C.str(body.filename, 200).replace(/[^a-zA-Z0-9_.-]/g, "_");
     const encoded = C.str(body.base64, MAX_BYTES * 1.4);
     if (!/^[A-Za-z0-9+/]*={0,2}$/.test(encoded))
@@ -597,6 +616,7 @@ function service(repo, ai, { dispatch = null, applicationFetch = null, givingLoa
       uploaded_by: ctx.user_id,
       uploaded_at: C.now(),
       blocks: [],
+      ...internal,
     };
     await repo.storage(content.storage_path, {
       method: "POST",
@@ -799,10 +819,11 @@ function service(repo, ai, { dispatch = null, applicationFetch = null, givingLoa
           const portal = imp?.portal?.name || [program.application_url, opp.source_url, program.source_url].filter(Boolean).map((u) => Portals.detect(u)).find(Boolean)?.name || null;
           const link = program.application_url || imp?.status === "PUBLIC_APPLICATION_FOUND" || app?.source_document_id ? "FOUND" : portal ? "PORTAL" : "NONE";
           let practice = null;
-          if (app?.source_document_id && area?.status === "FILLED" && read < 25) {
+          for (const docId of [app?.funder_page_document_id, app?.source_document_id].filter(Boolean)) {
+            if (practice || area?.status !== "FILLED" || read >= 25) break;
             read++;
             try {
-              const doc = await repo.document(ctx, app.source_document_id);
+              const doc = await repo.document(ctx, docId);
               const p = Health.practice((doc.blocks || []).map((b) => ({ text: b.text, source: [doc.title, b.locator].filter(Boolean).join(" · ") })), { service_areas: area.value });
               if (p && p.outside) practice = p;
             } catch {}
@@ -1119,6 +1140,8 @@ function service(repo, ai, { dispatch = null, applicationFetch = null, givingLoa
           C.fail(
             "Restricted documents are excluded from AI extraction. Enter restricted fields manually.",
           );
+        if (d.document_type === "FUNDER_PAGE")
+          C.fail("A funder's page describes the funder, not your organization, so it is not read for facts. It is used as a funder source instead.");
         if (d.extraction_status !== "COMPLETE")
           C.fail("Complete text extraction first.");
         return proposeBatch(repo, call, ctx, brain, d, body);

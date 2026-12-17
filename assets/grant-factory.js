@@ -1079,10 +1079,10 @@
               '<div class="gf-meta">' +
               esc(d.filename || "User can provide") +
               "</div></td><td>" +
-              (d.extraction_status !== 'COMPLETE' ? '<strong>Needs another reading attempt</strong>' : d.document_type === 'GRANT_APPLICATION' ? 'Ready as an application source' : d.fact_extraction?.status === 'COMPLETE' ? 'All sections processed' : d.fact_extraction ? d.fact_extraction.next_batch + ' of ' + d.fact_extraction.total_batches + ' sections processed' : 'Text ready · no section progress recorded') +
+              (d.extraction_status !== 'COMPLETE' ? '<strong>Needs another reading attempt</strong>' : d.document_type === 'GRANT_APPLICATION' ? 'Ready as an application source' : d.document_type === 'FUNDER_PAGE' ? 'Funder page (public copy), used as a funder source' : d.fact_extraction?.status === 'COMPLETE' ? 'All sections processed' : d.fact_extraction ? d.fact_extraction.next_batch + ' of ' + d.fact_extraction.total_batches + ' sections processed' : 'Text ready · no section progress recorded') +
               "</td><td>" + s.data.brain.facts.filter(f => f.source_document_id === d.id).length +
               "</td><td>" +
-              (d.document_type !== 'GRANT_APPLICATION' && d.sensitivity_level !== 'RESTRICTED' && d.fact_extraction?.status !== 'COMPLETE' ? btn('prepare-document', d.fact_extraction ? 'Resume reading' : 'Read & suggest facts', d.id, true) : '') +
+              (!['GRANT_APPLICATION', 'FUNDER_PAGE'].includes(d.document_type) && d.sensitivity_level !== 'RESTRICTED' && d.fact_extraction?.status !== 'COMPLETE' ? btn('prepare-document', d.fact_extraction ? 'Resume reading' : 'Read & suggest facts', d.id, true) : '') +
               btn('review-document', 'Review facts', d.id) + btn("document", "Details & original", d.id) +
               "</td></tr>",
           )
@@ -1718,7 +1718,17 @@
           const linkFields = isResultFact ? select('program', 'Program that produced this result', programs(), fact.program_id || '') + '<div class="two">' + field('period_start', 'Period start (' + PERIOD_HINT + ')', fact.period_start || '') + field('period_end', 'Period end', fact.period_end || '') + '</div>' : '';
           const modal = dialog('Review a fact for grant writing', '<h3>' + esc(fact.display_name) + '</h3><p class="gf-note">Check the meaning, dates and source. Only approve what you can stand behind. A planned program is not an achieved outcome.</p>' + area('value', 'Fact to use', fact.value) + linkFields + '<div class="gf-source"><strong>' + esc(fact.source_reference || 'Source not provided') + ' · ' + esc(fact.source_locator || '') + '</strong><p>' + esc(fact.source_quote || 'No document quote is attached. Use the full fact editor if this needs a document source.') + '</p></div>' + (fact.draft_blockers || []).map(r => '<p class="gf-note">' + esc(r) + '</p>').join('') + (suggestion ? '<p class="gf-queue-why"><strong class="gf-suggest">' + SUGGEST_MARK[suggestion.decision] + ' ' + esc(suggestion.label) + '</strong> ' + esc(suggestion.reason) + ' Change the choice below if it is not right.</p>' : '') + select('decision', 'What should happen to this fact?', [['later', 'Leave for later'], ['approve', 'Approve for grant writing'], ['planned', 'Approve as a plan / projection'], ['private', 'Keep internal only']], suggestion?.decision || 'later') + (source && !source.external_use_allowed && source.sensitivity_level !== 'RESTRICTED' ? check('approve_source', 'I reviewed this source and approve it for grant use and attachments. The vault file stays private.') : '') + (fact.conflict_ids?.length ? check('resolve_conflict', 'I checked the conflicting facts and explained the resolution below.', fact.conflict_resolution?.resolved) : '') + area('notes', 'Review notes (optional unless resolving a conflict)', fact.notes) + check('reviewed', 'I checked this fact and its source.') + '<p>' + btn('advanced-fact', 'Open full fact editor', id) + '</p>', async values => {
             const decision = values.get('decision');
-            if (decision === 'later') return;
+            if (decision === 'later') {
+              // Leaving the decision for later still keeps a program or period
+              // the owner just linked (fix plan 3.1).
+              const same = (a, b) => String(a || '') === String(b || '');
+              const link = isResultFact ? { program_id: values.get('program') || null, period_start: String(values.get('period_start') || '').trim(), period_end: String(values.get('period_end') || '').trim(), period_label: fact.period_label || '' } : null;
+              if (link && s.data.role === 'OWNER' && (!same(link.program_id, fact.program_id) || !same(link.period_start, fact.period_start) || !same(link.period_end, fact.period_end))) {
+                await mutate('link_results', { brain_revision: s.data.brain.revision, links: [{ id: fact.id, revision: fact.revision, ...link }] });
+                message('Program and period saved. The fact itself is still waiting for your decision.');
+              }
+              return;
+            }
             if (s.data.role !== 'OWNER') throw Error('An organization owner must approve facts for grant use. You can propose changes in the full fact editor.');
             if (!values.has('reviewed')) throw Error('Confirm that you checked this fact and its source.');
             const {draft_ready, draft_blockers, ...saved} = fact;

@@ -31,6 +31,9 @@ const ROLES={
 };
 function kind(q){const text=[q.question_text,q.question_category,q.section].join(' ');
   if(/pre.existing|already working|prior.{0,20}(?:impact|outcome)|past.{0,20}(?:performance|result|success)/i.test(text))return 'past_results';
+  // "What results has your organization achieved?", "Describe your track record":
+  // results that already happened, unless the question asks what will happen.
+  if(/track record|accomplishments|results to date|(?:results|outcomes|impact).{0,40}(?:achieved|accomplished|demonstrated|to date|so far)|(?:has|have) (?:your|the) (?:organization|program|agency).{0,30}(?:achieved|accomplished)/i.test(text)&&!/\b(?:will|would|expect|anticipate|intend|plan to|proposed)\b/i.test(text))return 'past_results';
   if(/future impact|if (?:awarded|funded)|intended outcome|vision of success/i.test(text))return 'future_results';
   if(/youth.centered|co.lead|young people.{0,40}(?:design|leading|leadership)|youth.{0,20}(?:voice|agency)/i.test(text))return 'youth_leadership';
   if(/partnership|implementation partner/i.test(text))return 'partnerships';
