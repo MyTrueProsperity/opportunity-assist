@@ -103,8 +103,8 @@ const NTEE_LETTERS={A:'Arts, Culture and Humanities',B:'Education',C:'Environmen
   I:'Human Services',J:'Human Services',K:'Human Services',L:'Human Services',M:'Human Services',N:'Human Services',O:'Human Services',P:'Human Services',
   Q:'International',R:'Public/Society Benefit',S:'Public/Society Benefit',T:'Public/Society Benefit',U:'Public/Society Benefit',V:'Public/Society Benefit',W:'Public/Society Benefit',
   X:'Religion',Y:'Mutual/Membership Benefit'};
-const NTEE_WORDS=[[/arts?|culture|humanities/i,'Arts, Culture and Humanities'],[/education/i,'Education'],[/environment|animal/i,'Environment/Animals'],
-  [/health/i,'Health'],[/human services/i,'Human Services'],[/international/i,'International'],[/public|societ/i,'Public/Society Benefit'],[/religio/i,'Religion'],[/mutual|membership/i,'Mutual/Membership Benefit']];
+const NTEE_WORDS=[[/\barts?\b|culture|humanities/i,'Arts, Culture and Humanities'],[/\beducation/i,'Education'],[/environment|animal/i,'Environment/Animals'],
+  [/\bhealth/i,'Health'],[/human services/i,'Human Services'],[/international/i,'International'],[/public|societ/i,'Public/Society Benefit'],[/religio/i,'Religion'],[/mutual|membership/i,'Mutual/Membership Benefit']];
 function option(value,options){
   if(!options?.length)return value;
   const v=String(value||'').trim(),exact=options.find(o=>same(o)===same(v));if(exact)return exact;
