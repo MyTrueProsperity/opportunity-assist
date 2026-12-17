@@ -339,6 +339,58 @@
 .gf [hidden] {
   display: none !important;
 }
+/* Readiness panel (fix plan 1.1). Status is carried by a word, a symbol and a
+   border style (solid, dashed, double), never by color alone. */
+.gf-readiness { border-width: 2px; }
+.gf-ai-badge { display: inline-block; font-size: 0.85rem; padding: 4px 10px; border: 1px solid #b9c9cd; border-radius: 6px; background: #f6f9f9; color: #203c48; }
+.gf-ready-list { list-style: none; margin: 12px 0; padding: 0; }
+.gf-ready-item { display: grid; grid-template-columns: 7.5rem 1fr auto; gap: 12px; align-items: start; padding: 10px 12px; margin: 0 0 6px; border-left: 4px solid #c8d6d9; border-radius: 4px; background: #fbfcfc; }
+.gf-ready-item .btn { white-space: nowrap; }
+.gf-ready-fixes { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.gf-ready-status { font-weight: 600; font-size: 0.88rem; }
+.gf-ready-text strong { margin-right: 6px; }
+.gf-ready-item.is-check { border-left: 4px dashed #8a6d1f; background: #fffdf6; }
+.gf-ready-item.is-blocked { border-left: 6px double #7a1f1f; background: #fdf4f3; }
+.gf-ready-item.is-blocked .gf-ready-status { text-transform: uppercase; letter-spacing: 0.04em; }
+.gf-ready-actions { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.gf-ready-actions .gf-note { margin: 0; flex: 1 1 320px; }
+.gf-draft-notes ul { margin: 0; padding-left: 1.2rem; }
+.gf-draft-notes li { margin-bottom: 6px; }
+/* Question intake (fix plan 1.4): three paths, in order. */
+.gf-intake-message { font-weight: 600; }
+.gf-intake-paths { margin: 12px 0 8px; padding-left: 1.4rem; }
+.gf-intake-paths > li { margin-bottom: 18px; }
+.gf-intake-paths h4 { margin: 0 0 4px; font-size: 1rem; }
+.gf-intake-paths p { margin: 0 0 8px; }
+.gf-intake textarea { width: 100%; box-sizing: border-box; margin-bottom: 8px; font: inherit; padding: 10px; border: 1px solid #b9c9cd; border-radius: 6px; }
+.gf-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+/* Portal Profile and Portal pack (fix plan 2.2). Status is a word and a symbol. */
+.gf-portal-list { list-style: none; margin: 0; padding: 0; }
+.gf-portal-field { padding: 10px 0; border-top: 1px solid #e3eaec; display: grid; gap: 4px; }
+.gf-portal-field:first-child { border-top: 0; }
+.gf-portal-field.is-over { border-left: 4px dashed #8a6d1f; padding-left: 10px; }
+.gf-portal-head { display: flex; gap: 12px; align-items: baseline; justify-content: space-between; flex-wrap: wrap; }
+.gf-portal-value { white-space: pre-wrap; font-size: 1rem; }
+.gf-portal-status { font-size: 0.85rem; font-weight: 600; }
+.gf-portal-status.is-conflict, .gf-portal-status.is-needed { text-decoration: underline dotted; }
+.gf-portal-tools { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.gf-count { font-size: 0.82rem; color: #4b5f66; }
+.gf-count.is-over { font-weight: 700; color: #5c1f1f; }
+.gf-portal-entry { display: flex; gap: 8px; flex-wrap: wrap; }
+.gf-portal-entry input { flex: 1 1 260px; padding: 8px 10px; border: 1px solid #b9c9cd; border-radius: 6px; font: inherit; }
+.gf-portal-options { margin: 4px 0; padding-left: 1.2rem; }
+.gf-portal-options li { margin-bottom: 6px; }
+/* Core Proposal (fix plan 2.1). */
+.gf-core-lengths { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
+.gf-core-text { line-height: 1.6; }
+.gf-cite { font-size: 0.72rem; margin-left: 1px; color: #203c48; }
+.gf-cite-check { font-size: 0.82rem; font-weight: 600; text-decoration: underline dotted; }
+.gf-core-sources { margin: 6px 0 0; padding-left: 1.4rem; }
+.gf-core-sources li { margin-bottom: 4px; }
+.gf-portal-status.is-stale { text-decoration: underline dashed; }
+@media (max-width: 700px) {
+  .gf-ready-item { grid-template-columns: 1fr; }
+}
 @media (max-width: 700px) {
   .gf-entry-choices { grid-template-columns: 1fr; }
   .gf-dialog .btn { min-height: 44px; white-space: normal; }
@@ -377,3 +429,33 @@
     max-width: none;
   }
 }
+/* Program status check and result links (fix plan 3.1) */
+.gf-status-row, .gf-link-row { border: 1px solid #d5e0e3; border-radius: 6px; padding: 10px 14px 4px; margin: 0 0 12px; }
+.gf-status-row legend, .gf-link-row legend { font-weight: 600; padding: 0 4px; }
+.gf-link-row > p { margin: 4px 0 8px; }
+.gf-program-check h3 { margin-top: 0; }
+.gf-program-check .btn { margin-right: 8px; }
+/* Truth Review: decisions, legal name history, sorted queue, bulk review (fix plan 3.2) */
+.gf-decisions { border-left: 4px dashed #8a6d1f; }
+.gf-decision { border-top: 1px solid #e3eaec; padding: 12px 0 4px; }
+.gf-decision h4 { margin: 0 0 6px; }
+.gf-decision ul { margin: 4px 0 10px; padding-left: 20px; }
+.gf-decision li ul { margin: 2px 0 6px; }
+.gf-queue-tools { display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; margin: 4px 0 8px; }
+.gf-queue-tools .gf-note { margin: 0; flex: 1 1 320px; }
+.gf-queue-tier { margin: 18px 0 4px; font-size: 0.95rem; text-transform: uppercase; letter-spacing: 0.04em; color: #3d5b64; }
+.gf-queue-why { margin: 6px 0; font-size: 0.9rem; }
+.gf-suggest { white-space: nowrap; }
+.gf-dialog.gf-dialog-wide { width: min(1200px, calc(100vw - 40px)); }
+.gf-bulk { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; align-items: start; }
+.gf-bulk-list { display: grid; gap: 10px; }
+.gf-bulk-row { border: 1px solid #d5e0e3; border-radius: 6px; padding: 10px 12px; }
+.gf-bulk-row.is-current { border: 2px solid #203c48; }
+.gf-bulk-row p { margin: 4px 0; }
+.gf-bulk-controls { display: flex; gap: 10px; align-items: end; flex-wrap: wrap; }
+.gf-bulk-controls label { flex: 1 1 200px; }
+.gf-bulk-source { position: sticky; top: 0; border: 1px solid #d5e0e3; border-radius: 6px; padding: 12px 14px; background: #fbfcfc; max-height: 70vh; overflow: auto; }
+.gf-bulk-source blockquote { margin: 8px 0; padding-left: 12px; border-left: 3px solid #8aa3aa; }
+.gf-bulk-text { white-space: pre-wrap; font-size: 0.92rem; line-height: 1.5; }
+.gf-bulk-text mark { background: #fff1b8; color: inherit; padding: 0 2px; text-decoration: underline; text-decoration-thickness: 2px; }
+@media (max-width: 760px) { .gf-bulk { grid-template-columns: 1fr; } .gf-bulk-source { position: static; max-height: none; } }

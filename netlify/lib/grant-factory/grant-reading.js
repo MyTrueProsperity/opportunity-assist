@@ -7,7 +7,7 @@ const IMPORTANT=/eligib|must\b|requir|prohibit|out.of.scope|not fund|will not|ma
 function sourceIds(content) {
   const extra=content.additional_source_document_ids||[];
   if(!Array.isArray(extra)||extra.length>MAX_SOURCES-1)C.fail('Attach at most four additional funder documents.');
-  return [...new Set([content.source_document_id,...extra].filter(Boolean).map(C.id))];
+  return [...new Set([content.source_document_id,...extra,content.funder_page_document_id].filter(Boolean).map(C.id))];
 }
 function usable(d){return d && d.status==='AVAILABLE' && d.extraction_status==='COMPLETE' && d.sensitivity_level!=='RESTRICTED' && !d.internal_only && (!d.expiration_date || new Date(d.expiration_date+'T23:59:59Z')>=new Date());}
 async function load(repo,ctx,brain,app) {
@@ -15,7 +15,7 @@ async function load(repo,ctx,brain,app) {
   for(const id of sourceIds(app.content)){
     const summary=brain.documents.find(d=>d.id===id);
     if(!usable(summary))C.fail('A selected funder document is unavailable, restricted, expired or unreadable. Review the application sources.',409);
-    if(id!==app.content.source_document_id && summary.document_type!=='GRANT_APPLICATION' && summary.external_use_allowed!==true)C.fail('Additional sources must be funder application documents or approved for external use.',403);
+    if(id!==app.content.source_document_id && !['GRANT_APPLICATION','FUNDER_PAGE'].includes(summary.document_type) && summary.external_use_allowed!==true)C.fail('Additional sources must be funder application documents or approved for external use.',403);
     const doc=Array.isArray(summary.blocks)?summary:await repo.document(ctx,id);
     if(!usable(doc))C.fail('The funder source changed. Refresh and review it.',409);
     documents.push(doc);

@@ -71,6 +71,18 @@ async function createTestRepo() {
   );
   await pg.exec(retryRejections);
   await pg.exec(retryRejections);
+  const aiPolicy = fs.readFileSync(
+    path.join(__dirname, "../../supabase/grant-factory/20261207000001_workspace_ai_policy.sql"),
+    "utf8",
+  );
+  await pg.exec(aiPolicy);
+  await pg.exec(aiPolicy);
+  const portalProfile = fs.readFileSync(
+    path.join(__dirname, "../../supabase/grant-factory/20261208000001_workspace_portal_profile.sql"),
+    "utf8",
+  );
+  await pg.exec(portalProfile);
+  await pg.exec(portalProfile);
   await pg.exec(
     `insert into gf_workspaces(org_id) values('${ORG}'),('${OTHER}');insert into gf_members values('${ORG}','${OWNER}','OWNER'),('${ORG}','${MANAGER}','GRANT_MANAGER'),('${OTHER}','${OUTSIDER}','OWNER');`,
   );
@@ -180,6 +192,8 @@ async function createTestRepo() {
       revision: w.brain_revision,
       voice: w.voice,
       framework: w.framework || null,
+      ai_policy: w.ai_policy || null,
+      portal_profile: w.portal_profile || null,
       facts: (await db.all("gf_facts", { org_id: "eq." + ctx.org_id })).map(
         flatten,
       ),
@@ -256,10 +270,10 @@ async function createTestRepo() {
     await db.patch("gf_ai_runs", { id: "eq." + run }, { status: "COMPLETE" });
     return result.data;
   };
-  repo.listApps = async (ctx) =>
-    (await db.select("gf_applications", { org_id: "eq." + ctx.org_id })).map(
-      flatten,
-    );
+  repo.listApps = async (ctx, { includeCore = false, includeTemplates = false } = {}) =>
+    (await db.select("gf_applications", { org_id: "eq." + ctx.org_id }))
+      .map(flatten)
+      .filter((a) => (includeCore || a.kind !== "CORE_PROPOSAL") && (includeTemplates || a.kind !== "PORTAL_TEMPLATE"));
   repo.context = async (event, requestedOrg) => {
     if (event.headers?.authorization !== "Bearer test")
       throw Object.assign(Error("Sign in"), { status: 401 });

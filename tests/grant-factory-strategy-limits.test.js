@@ -54,7 +54,8 @@ async function approved(text) {
 test("strategy may use 12,000 output tokens and 300 seconds; other tasks keep their limits", async () => {
   assert.equal(AI.TASK_MAX_TOKENS.strategy, 12000);
   assert.equal(AI.TASK_TIMEOUT_MS.strategy, 300000);
-  assert.deepEqual({ ...AI.TASK_MAX_TOKENS, strategy: undefined }, { parse: 12000, extract_facts: 6500, strategy: undefined });
+  // Screenshot transcription (fix plan 1.4) copies whole form pages, so it shares the parse allowance.
+  assert.deepEqual({ ...AI.TASK_MAX_TOKENS, strategy: undefined }, { parse: 12000, extract_facts: 6500, transcribe_questions: 12000, strategy: undefined });
   assert.equal(AI.DEFAULT_MAX_TOKENS, 4500);
   assert.deepEqual(Object.keys(AI.TASK_TIMEOUT_MS), ["strategy"], "only strategy has a longer timeout");
   // What each task actually sends.

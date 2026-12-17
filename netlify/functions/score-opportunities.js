@@ -100,8 +100,9 @@ function makeHandler({ env = process.env, fetcher = (...a) => fetch(...a), today
       "Use only facts stated in the organization profile and the opportunity text. " +
       "State meanings: MATCH = the stated facts clearly fit; PARTIAL = some fit or conditional fit; MISMATCH = the stated facts show a real conflict; " +
       "UNKNOWN = the information needed to judge this factor is missing. Missing information is UNKNOWN, never MISMATCH, and UNKNOWN takes value null. " +
-      "Set required=true only when the opportunity text itself says something is mandatory (for example SAM registration, a UEI, a certification, a match) " +
-      "and the organization profile does not show it; otherwise required=false. " +
+      "Set required=true only on the eligibility or geography factor, and only when the opportunity text itself says something is mandatory " +
+      "(for example 501(c)(3) status, SAM registration, a UEI, a certification, or a required service area) and the organization profile does not show it; otherwise required=false. " +
+      "A deadline, amount or requirement that the opportunity simply does not state is UNKNOWN with required=false. " +
       "Values: MATCH 60-100, PARTIAL 30-80, MISMATCH 0-40. For risk, a higher value means lower risk. " +
       "Rubric factors: " + M.FACTORS.map((f) => f.id + ": " + f.definition).join(" ") +
       " Respond with ONLY valid JSON matching this exact shape, no prose, no markdown fences: " + schema;

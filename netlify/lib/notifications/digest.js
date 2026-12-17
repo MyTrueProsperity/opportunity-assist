@@ -122,8 +122,9 @@ function makeDigest({ env = process.env, fetcher = (...a) => fetch(...a), today 
       if (!orgRules.length && !orgPipeline.length) continue;
       let fitById = {};
       if (orgRules.some((r) => r.min_score != null)) {
-        const fits = await select('fit_scores', 'select=opportunity_id,headline_score,eligibility_status,source_stale,rubric_version&org_id=eq.' + org.id + '&order=opportunity_id');
-        fits.forEach((f) => { if (!f.source_stale && f.rubric_version === M.RUBRIC_VERSION) fitById[f.opportunity_id] = f; });
+        const fits = await select('fit_scores', 'select=opportunity_id,headline_score,eligibility_status,source_stale,rubric_version,factors,confidence,recommendation&org_id=eq.' + org.id + '&order=opportunity_id');
+        // Recalculated from the saved ratings, as the app shows them.
+        fits.forEach((f) => { if (!f.source_stale && f.rubric_version === M.RUBRIC_VERSION) fitById[f.opportunity_id] = { ...f, headline_score: M.fromStored(f).headline }; });
       }
       const latest = {};
       decisions.forEach((d) => { if (d.org_id === org.id && !(d.opportunity_id in latest)) latest[d.opportunity_id] = d.decision; });

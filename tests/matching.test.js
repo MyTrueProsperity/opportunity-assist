@@ -68,13 +68,35 @@ test("unknown factors are excluded rather than scored as zero", () => {
   assert.equal(r.factors.find((f) => f.id === "timing").val, null);
 });
 
-test("a required but unknown item caps the score below strong; known mismatches cap hard", () => {
-  const required = all("MATCH", 95).map((r) => (r.id === "eligibility" ? { id: r.id, state: "UNKNOWN", value: null, required: true } : r));
+test("a required but unknown eligibility item holds the recommendation, not the number; known mismatches cap hard", () => {
+  const required = all("MATCH", 95).map((r) => (r.id === "eligibility" ? { id: r.id, state: "UNKNOWN", value: null, required: true, reason: "The opportunity requires 501(c)(3) status but the profile does not confirm it." } : r));
   const a = M.computeHeadline(required);
-  assert.equal(a.headline, 74);
-  assert.notEqual(a.recommendation, "Strongly pursue");
+  assert.equal(a.headline, 95, "the real score is shown; it used to be capped at exactly 74");
+  assert.equal(a.recommendation, "Worth reviewing", "Strongly pursue waits until the requirement is confirmed");
+  assert.deepEqual(a.holds.map((h) => [h.factor, h.confirm]), [["eligibility", "Confirm 501(c)(3) status"]]);
+  assert.equal(M.isStrong({ headline: a.headline, confidence: a.confidence, holds: a.holds, rubric_version: M.RUBRIC_VERSION }), false);
   const mismatch = all("MATCH", 95).map((r) => (r.id === "geography" ? { id: r.id, state: "MISMATCH", value: 10 } : r));
   assert.equal(M.computeHeadline(mismatch).headline, 25);
+});
+
+test("a missing deadline or other non-eligibility unknown never holds or caps a score", () => {
+  const ratings = all("MATCH", 90).map((r) => (["timing", "funding_fit"].includes(r.id) ? { id: r.id, state: "UNKNOWN", value: null, required: true, reason: "No deadline date is provided." } : r));
+  const r = M.computeHeadline(ratings);
+  assert.equal(r.headline, 90);
+  assert.equal(r.recommendation, "Strongly pursue");
+  assert.deepEqual(r.holds, []);
+  assert.equal(r.factors.find((f) => f.id === "timing").required, false);
+});
+
+test("stored scores are recalculated from their saved ratings, with no AI call", () => {
+  // A row saved under the old arithmetic: capped at 74, factors as stored.
+  const stored = M.computeHeadline(all("MATCH", 86).map((r) => (r.id === "eligibility" ? { id: r.id, state: "UNKNOWN", value: null, required: true, reason: "Requires UEI and SAM registration." } : r)));
+  const row = { headline_score: 74, confidence: stored.confidence, recommendation: "Worth reviewing", factors: stored.factors };
+  const r = M.fromStored(row);
+  assert.equal(r.headline, 86);
+  assert.deepEqual(r.holds.map((h) => h.confirm), ["Confirm UEI and SAM registration"]);
+  assert.deepEqual(M.fromStored({ headline_score: null, recommendation: "Not eligible", factors: [] }), { headline: null, confidence: null, recommendation: "Not eligible", factors: [], caps: [], holds: [] });
+  assert.equal(M.confirmText("geography", "Service area not stated"), "Confirm the service area");
 });
 
 test("values are kept consistent with the stated judgment and low confidence is flagged", () => {

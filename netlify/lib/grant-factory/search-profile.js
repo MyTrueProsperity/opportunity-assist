@@ -47,7 +47,7 @@ function candidates(brain, at = new Date()) {
     if (!p.name || !p.description || !["APPROVED","VERIFIED"].includes(p.verification_status) ||
       !p.grant_use_allowed || !p.external_use_allowed || p.internal_only || p.review_required ||
       (p.sensitivity_level && p.sensitivity_level !== "PUBLIC") || p.application_id ||
-      !["ACTIVE","COMPLETED","PLANNING","PRE_LAUNCH"].includes(p.status) ||
+      !["ACTIVE","PILOT","COMPLETED","PLANNING","PRE_LAUNCH"].includes(p.status) ||
       !publicSource(p,brain.documents,at) || (p.expiration_date && new Date(p.expiration_date+"T23:59:59Z")<at) ||
       (p.review_date && new Date(p.review_date+"T23:59:59Z")<at) || (p.effective_date && new Date(p.effective_date)>at) ||
       (p.conflict_ids?.length && !p.conflict_resolution?.resolved) || p.description.length > 2000) continue;

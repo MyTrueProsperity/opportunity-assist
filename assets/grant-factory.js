@@ -95,6 +95,27 @@
     "SUPERSEDED",
     "INTERNAL_ONLY",
   ];
+  // Program status (fix plan 3.1). The words carry the meaning, not colors.
+  const PROGRAM_STATUSES = [
+    ["ACTIVE", "Active", "runs today"],
+    ["PILOT", "Pilot", "runs today at a small scale or as a test"],
+    ["COMPLETED", "Completed / Historical", "ran in the past"],
+    ["PLANNING", "Planning", "not running yet"],
+    ["PRE_LAUNCH", "Pre-launch", "about to start"],
+    ["PAUSED", "Paused", "not running right now"],
+    ["DISCONTINUED", "Discontinued", "stopped for good"],
+  ];
+  const programStatus = (k) => PROGRAM_STATUSES.find((x) => x[0] === k)?.[1] || label(k || "Not set");
+  const programStatusOptions = PROGRAM_STATUSES.map(([k, name, meaning]) => [k, name + ": " + meaning]);
+  // Result periods keep the precision people know: 2023, 2023-09 or 2023-09-15.
+  const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const periodPart = (v) => { const [y, m, d] = String(v).split("-").map(Number); return d ? MONTHS[m - 1] + " " + d + ", " + y : m ? MONTHS[m - 1] + " " + y : String(y); };
+  const periodText = (f) => {
+    const a = f?.period_start, b = f?.period_end;
+    const range = a && b ? (a === b ? periodPart(a) : periodPart(a) + " to " + periodPart(b)) : a ? "Since " + periodPart(a) : b ? "Through " + periodPart(b) : "";
+    return f?.period_label ? f.period_label + (range ? " (" + range + ")" : "") : range;
+  };
+  const PERIOD_HINT = "2023, 2023-09 or 2023-09-15";
   const limitTypes = [
     "WORDS",
     "CHARACTERS",
@@ -315,7 +336,7 @@
       if (session !== s || !main.isConnected) return;
       const d = s.data,
         b = d.brain;
-      const pending = b.facts.filter(f => !f.research && !allowed(f) && !f.internal_only && !["INTERNAL_ONLY", "SUPERSEDED"].includes(f.verification_status)).length;
+      const pending = d.fact_review ? d.fact_review.queue.length : b.facts.filter(f => !f.research && !allowed(f) && !f.internal_only && !["INTERNAL_ONLY", "SUPERSEDED"].includes(f.verification_status)).length;
       main.innerHTML =
         '<section class="gf"><header class="gf-head"><div><div class="gf-eyebrow">Opportunity Assist / Grant applications</div><h1>Grant Factory</h1><p class="gf-sub">Build persuasive applications from the funder’s requirements and your organization’s documented strengths.</p></div><div>' +
         '<label>Organization<select id="gf-workspace" aria-label="Grant Factory organization">' +
@@ -330,6 +351,8 @@
           ["start", "Start here"],
           ["applications", "Applications"],
           ["brain", "Organization Brain"],
+          ["core", "Core Proposal"],
+          ["portal", "Portal Profile"],
           ["truth", "Truth Review · " + pending],
           ["programs", "Programs"],
           ["research", "Research Library"],
@@ -400,6 +423,8 @@
       else if (s.app && s.tab === "applications") renderApplication(content);
       else if (s.tab === "applications") renderApplications(content);
       else if (["brain", "truth"].includes(s.tab)) renderBrain(content);
+      else if (s.tab === "portal") renderPortalProfile(content);
+      else if (s.tab === "core") renderCoreProposal(content);
       else if (s.tab === "programs") renderPrograms(content);
       else if (s.tab === "research") renderResearch(content);
       else if (s.tab === "vault") renderVault(content);
@@ -410,6 +435,7 @@
           (b.onclick = () => {
             if (s.busy) return;
             s.tab = b.dataset.tab;
+            if (s.tab === "core") s.core = null;
             s.app = null;
             s.reviewDocument = null;
             render();
@@ -459,7 +485,7 @@
       const ready = brain.facts.filter(f => !f.research && allowed(f));
       const pending = brain.facts.filter(f => !f.research && !allowed(f) && !f.internal_only && !["INTERNAL_ONLY", "SUPERSEDED"].includes(f.verification_status));
       const card = (number, title, text, action, button, detail) => '<article class="gf-card gf-start-card"><span class="gf-step-number">' + number + '</span><h3>' + title + '</h3><p>' + text + '</p><p class="gf-meta">' + detail + '</p>' + btn(action, button, "", true) + '</article>';
-      el.innerHTML = '<section class="gf-welcome"><h2>Start with what you already have.</h2></section>' +
+      el.innerHTML = '<section class="gf-welcome"><h2>Start with what you already have.</h2></section>' + programStatusCard("start") +
         (failed.length ? '<div class="gf-callout"><h3>' + failed.length + ' saved document' + (failed.length === 1 ? ' needs' : 's need') + ' another reading attempt</h3><p>Your original files are safe. Long documents are now supported up to 1,000,000 characters; there is no need to split a supported document yourself.</p>' + failed.map(d => '<p>' + esc(d.title) + ' ' + btn('prepare-document', 'Read saved document', d.id) + '</p>').join('') + '</div>' : '') +
         '<div class="gf-grid">' +
         card('1', 'Add your documents', 'Keep the originals in Document Vault. Choose Read & suggest facts to process a document. You can pause and resume without losing completed sections.', 'go-vault', 'Open Document Vault', uploaded.length + ' originals saved') +
@@ -496,6 +522,60 @@
           : '<div class="gf-card gf-empty"><h3>Start with the funder’s application</h3><p>Upload a PDF, DOCX or text file, or paste the questions. Every extracted requirement stays reviewable.</p>' +
             btn("new", "Create your first application", "", true) +
             "</div>")+(deleted.length?'<details class="gf-card"><summary>Deleted applications ('+deleted.length+')</summary><p>These workspaces are hidden from active applications. Their answers, original documents and history are retained. Restoring keeps the same workspace.</p>'+deleted.map(a=>'<p><strong>'+esc(a.grant_program_name)+'</strong> · Deleted '+esc(a.deleted_at)+(s.data.role==='OWNER'?btn('restore-application','Restore application',a.id):'<span>Executive access is required to restore.</span>')+'</p>').join('')+'</details>':'');
+    }
+    // Fix plan 3.2: one decision card per conflict, the legal name history,
+    // and a queue sorted by what blocks an application. Marks and words, not
+    // colors, carry each state.
+    const SUGGEST_MARK = { approve: "✓", planned: "◇", private: "◆" };
+    const lowerLabel = (l) => (/^[A-Z0-9]{2,}\b/.test(l) ? l : l.charAt(0).toLowerCase() + l.slice(1));
+    const ROLE_WORD = { CURRENT: "labeled current", PROPOSED: "labeled proposed", FORMER: "labeled former" };
+    const statusWord = (f) => (f.internal_only ? "Internal Only" : label(f.status || f.verification_status).toLowerCase().replace(/^./, (c) => c.toUpperCase()));
+    function factSource(f) {
+      return [f.document_title || f.source_reference || "No source", f.source_locator].filter(Boolean).join(" · ");
+    }
+    function decisionCards() {
+      const r = s.data.fact_review;
+      if (!r?.conflicts?.length || s.reviewDocument) return "";
+      const owner = s.data.role === "OWNER";
+      return '<section class="gf-card gf-decisions" aria-labelledby="gf-decisions-title"><h3 id="gf-decisions-title">Decisions needed · ' + r.conflicts.length + '</h3><p class="gf-note">Each card holds facts that say different things about the same item. Pick what is true now. Nothing is deleted; replaced facts keep their history.</p>' +
+        r.conflicts.map((g) => '<article class="gf-decision"><h4>' + esc(g.label) + ": which is right?</h4><ul>" +
+          g.values.map((v) => '<li><strong>' + esc(v.value) + '</strong> <span class="gf-meta">' + esc(ROLE_WORD[v.role] || "") + "</span><ul>" +
+            v.facts.map((f) => '<li class="gf-meta">' + esc(f.display_name) + " · " + esc(statusWord(f)) + " · " + esc(factSource(f)) + "</li>").join("") + "</ul></li>").join("") +
+          "</ul>" + (owner ? btn("decide-subject", "Decide", g.subject, true) : '<p class="gf-note">An owner makes this decision.</p>') + "</article>").join("") +
+        "</section>";
+    }
+    function nameHistoryCard() {
+      const r = s.data.fact_review, h = r?.name_history;
+      if (s.reviewDocument || (!h && s.data.role !== "OWNER")) return "";
+      return '<section class="gf-card gf-name-history"><div class="gf-row"><h3>Legal name history</h3>' + (s.data.role === "OWNER" ? btn("name-history", h ? "Edit" : "Record legal name history") : "") + "</div>" +
+        (h ? "<p>" + esc(h.value) + "</p>" : '<p class="gf-note">If the organization changed its legal name, record the current name, former names, the effective date and whether the IRS has accepted the change. Portals and drafts use it.</p>') + "</section>";
+    }
+    const queued = (title) => s.tab === "truth" && title === "Needs your attention" && !!s.data.fact_review;
+    function queueItems(facts) { const ids = new Set(facts.map((f) => f.id)); return (s.data.fact_review?.queue || []).filter((x) => ids.has(x.id)); }
+    function reviewQueue(facts) {
+      const r = s.data.fact_review, byId = new Map(facts.map((f) => [f.id, f]));
+      const items = queueItems(facts);
+      if (!items.length) return "";
+      const owner = s.data.role === "OWNER";
+      let tier = 0;
+      return '<div class="gf-queue-tools"><p class="gf-note">Sorted by what blocks an application: eligibility basics first. ' + (r.counts.ready_pending ? r.counts.ready_pending + " marked ✓ Ready pending your OK." : "") + "</p>" +
+        (owner ? btn("bulk-review", "Review in bulk, with sources side by side", "", true) : "") + "</div>" +
+        items.map((x) => {
+          const f = byId.get(x.id);
+          const head = x.tier !== tier ? ((tier = x.tier), '<h4 class="gf-queue-tier">' + esc(r.tiers[x.tier] || "") + "</h4>") : "";
+          const tag = x.conflict ? '<p class="gf-queue-why"><strong>Needs a decision:</strong> ' + esc(x.conflict) + " has facts that disagree. Use the decision card above.</p>"
+            : '<p class="gf-queue-why">' + esc(x.reason) + (x.suggestion ? ' <strong class="gf-suggest">' + SUGGEST_MARK[x.suggestion.decision] + " " + esc(x.suggestion.label) + "</strong> " + esc(x.suggestion.reason) : "") + "</p>";
+          return head + factRow(f, tag);
+        }).join("");
+    }
+    function factRow(f, extra = "") {
+      return '<div class="gf-list-row" data-search="' + esc(JSON.stringify(f).toLowerCase()) + '"><div class="gf-row"><button type="button" class="link" data-action="fact" data-id="' + f.id + '">' + esc(f.display_name) + "</button>" +
+        pill(f.verification_status) + (allowed(f) ? '<span class="gf-meta">Ready for drafting</span>' : '<span class="gf-meta">Not available to drafts yet</span>') +
+        "</div><p>" + esc(f.value || "Information needed") + '</p><div class="gf-meta">' + esc(f.source_reference || "No source linked") + " · " + esc(f.source_locator || "No locator") +
+        (f.application_id ? " · Application-specific" : "") +
+        (f.program_id ? " · Program: " + esc(s.data.brain.programs.find((p) => p.id === f.program_id)?.name || "Unknown") : "") +
+        (periodText(f) ? " · Period: " + esc(periodText(f)) : "") + "</div>" + extra +
+        (!allowed(f) ? '<p class="gf-note">' + esc((f.draft_blockers || []).join(" ")) + "</p>" : "") + btn("review-fact", "Review this fact", f.id) + "</div>";
     }
     function renderBrain(el) {
       let facts = s.data.brain.facts.filter(f => !f.research);
@@ -545,17 +625,17 @@
         (s.tab === "truth" ? "Truth Review" : "Organization Brain") +
         '</h2></div>' +
         btn("fact", "Add fact", "", true) +
-        (s.data.role === "OWNER" ? btn("voice", "Writing voice") + btn("search-profile", "Review search profile") : "") + btn("foundation-matches", "Find matching foundations") +
+        (s.data.role === "OWNER" ? btn("voice", "Writing voice") + btn("ai-policy", "AI policy") + btn("search-profile", "Review search profile") : "") + btn("foundation-matches", "Find matching foundations") +
         '</div>' + (s.reviewDocument ? '<p>Showing facts from one document. ' + btn('go-truth', 'Show all facts') + '</p>' : '') + '<input id="gf-search" class="gf-search" aria-label="Search organization facts" placeholder="Search enrollment, John Doe, theater, board…" value="' +
         esc(s.query) +
-        '">' +
+        '">' + (s.tab === "truth" ? decisionCards() + nameHistoryCard() : "") +
         visibleGroups
           .map(
             ([title, test]) =>
               '<details class="gf-card" ' + (title === "Needs your attention" || s.tab === "brain" ? 'open' : '') + '><summary><strong>' +
               title +
-              ' · ' + facts.filter(test).length + "</strong></summary>" +
-              facts
+              ' · ' + (queued(title) ? queueItems(facts).length : facts.filter(test).length) + "</strong></summary>" +
+              (queued(title) ? reviewQueue(facts) : facts
                 .filter(test)
                 .map(
                   (f) =>
@@ -575,10 +655,12 @@
                     " · " +
                     esc(f.source_locator || "No locator") +
                     (f.application_id ? " · Application-specific" : "") +
+                    (f.program_id ? " · Program: " + esc(s.data.brain.programs.find((p) => p.id === f.program_id)?.name || "Unknown") : "") +
+                    (periodText(f) ? " · Period: " + esc(periodText(f)) : "") +
                     '</div>' + (!allowed(f) ? '<p class="gf-note">' + esc((f.draft_blockers || []).join(' ')) + '</p>' : '') + btn('review-fact', 'Review this fact', f.id) + '</div>',
                 )
-                .join("") +
-              (facts.filter(test).length
+                .join("")) +
+              ((queued(title) ? queueItems(facts).length : facts.filter(test).length)
                 ? ""
                 : '<p class="gf-note">No items in this group.</p>') +
               "</details>",
@@ -669,7 +751,124 @@
 
     function guidanceTraceView(q,ans){const r=s.app.guidance_reviews?.find(r=>r.question_id===q.id);if(!r?.packet.sources.length)return '';return '<details class="gf-card"><summary>How writing research was applied · '+esc(r.current&&r.trace?.reviewed?'Reviewed':'Needs review')+'</summary><p>Internal writing review; excluded from funder exports. Selecting a guide does not prove it was applied.</p>'+r.packet.sources.map(g=>{const a=r.trace?.assessments.find(a=>a.key===g.key);return '<h4>'+esc(g.record_id+' · '+g.title)+'</h4><p>'+esc(label(g.metadata.category))+' · '+esc(g.applicability)+'</p><blockquote>'+esc(g.guidance)+'</blockquote>'+((a?.compilation_passages||[]).map(p=>'<blockquote>'+esc(p.passage)+'</blockquote><p class="gf-meta">'+esc(p.locator)+(p.truncated?' · excerpt':'')+'</p>').join(''))+'<p>'+esc(g.locator)+' · '+esc(g.note)+'</p><p>'+esc(label(a?.status||'NEEDS_INPUT'))+': '+esc(a?.reason||'Assessment needed')+'</p>'+(a?.answer_quote?'<blockquote>'+esc(a.answer_quote)+'</blockquote>':'');}).join('')+btn('guide-review','Review guide application',q.id)+'</details>';}
     function showGuideReview(id){const strategy=id==='strategy',r=strategy?s.app.strategy_guidance_review:s.app.guidance_reviews.find(r=>r.question_id===id),a=strategy?{draft_text:s.app.content.strategy?.primary_case}:s.app.answers.find(a=>a.question_id===id);if(!a?.draft_text){message('Save an answer before reviewing guidance.');return;}dialog('Review guidance for this answer','<p>Explain the substantive change, not just a citation or stylistic improvement. An applied guide needs an exact passage from the saved answer. Use Needs input when its requirements are unmet, or explain why it does not apply.</p>'+r.packet.sources.map((g,i)=>{const old=r.trace?.assessments.find(a=>a.key===g.key);return '<details class="gf-card" open><summary>'+esc(g.record_id+' · '+g.title)+'</summary><blockquote>'+esc(g.guidance)+'</blockquote>'+((old?.compilation_passages||[]).map(p=>'<blockquote>'+esc(p.passage)+'</blockquote><p>'+esc(p.locator)+'</p>').join(''))+'<p>'+esc(g.note)+'</p>'+select('g'+i+'status','Assessment',['NEEDS_INPUT','APPLIED','NOT_APPLICABLE'],old?.status||'NEEDS_INPUT')+area('g'+i+'reason','Action or applicability reason',old?.reason)+area('g'+i+'quote','Exact answer passage showing the change',old?.answer_quote)+'</details>';}).join(''),async f=>mutate(strategy?'review_strategy_guidance':'review_guidance',{question_id:strategy?undefined:id,assessments:r.packet.sources.map((g,i)=>({key:g.key,status:f.get('g'+i+'status'),reason:f.get('g'+i+'reason'),answer_quote:f.get('g'+i+'quote')}))}));}
-    function aiConditionsView(locked){const r=s.app.ai_condition_review,p=r?.conditions;return '<section class="gf-card"><h3>Application-specific AI conditions</h3><p>Check the governing funder, program, cycle and application stage before preparation or drafting. A historical policy from the research library does not establish today’s rule. Applicant drafting and reviewer confidentiality rules are separate.</p><p>'+esc(r?.review_current?'Source review is current':'Source review required before AI generation')+'</p>'+(!locked&&s.data.role==='OWNER'?btn('ai-conditions','Review governing AI conditions'):'')+(r?.generation_blocker?'<p class="gf-note">'+esc(r.generation_blocker)+'</p>':'')+(p?'<p>Checked '+esc(p.checked_date)+' · Responsible human: '+esc(p.responsible_human)+'</p><p>Preparation: '+esc(label(p.preparation))+' · Editing: '+esc(label(p.editing))+' · Substantive generation: '+esc(label(p.substantive_generation))+'</p><blockquote>'+esc(p.source_quote)+'</blockquote><p>'+esc(p.source_url)+' · '+esc(p.source_locator)+'</p><p>Disclosure: '+esc(label(p.disclosure))+' · '+esc(p.disclosure_format)+'</p><p>'+esc(p.disclosure_text)+'</p><p>Confidentiality: '+esc(p.confidentiality)+' · Prohibited data: '+esc(p.prohibited_data)+'</p><p>Reviewer conditions (separate): '+esc(p.reviewer_conditions)+'</p><p>'+esc(p.unresolved)+'</p>':'<p>No reviewed policy recorded. Unknown permission stays unknown. You can record “Not stated” after checking the complete governing source.</p>')+'</section>';}
+    // Fix plan 2.1: the Core Proposal. Each section at three lengths, every
+    // sentence linked to the facts it uses, numbers no fact contains flagged.
+    const CORE_STATE={CURRENT:['✓','Current'],STALE:['●','Out of date: its facts changed'],NEEDS_INPUT:['○','Needs input'],MISSING:['–','Not written yet']};
+    const CORE_LENGTHS=[['short','About 100 words'],['medium','About 250 words'],['long','About 500 words']];
+    function coreText(l){
+      const num=new Map(l.evidence.map(e=>[e.id,e.n]));
+      return l.sentences.map(x=>esc(x.text)+(x.fact_ids.length?'<sup class="gf-cite">'+x.fact_ids.map(id=>'['+num.get(id)+']').join('')+'</sup>':'')+(x.unmatched_numbers.length?' <span class="gf-cite-check">Check: no cited fact contains '+esc(x.unmatched_numbers.join(', '))+'</span>':'')).join(' ');
+    }
+    function coreSection(sec,length){
+      const l=sec.lengths.find(x=>x.length===length)||{state:'MISSING'};const [mark,word]=CORE_STATE[l.state]||CORE_STATE.MISSING;
+      s.copy=s.copy||[];
+      const body=l.text?'<p class="gf-core-text">'+coreText(l)+'</p><div class="gf-portal-tools">'+copyBtn(l.text,sec.title)+'<span class="gf-count">'+(l.words??'')+' of about '+Math.round(l.limit/1.1)+' words</span>'+btn('core-section','Rewrite this length',l.question_id)+'</div>'+
+        '<details><summary>Sources ('+l.evidence.length+')</summary><ol class="gf-core-sources">'+l.evidence.map(e=>'<li>'+(e.planned?'<strong>Planned:</strong> ':'')+(e.research?'<strong>Research:</strong> ':'')+'<strong>'+esc(e.label)+'</strong>: '+esc(e.value)+(e.source?' <span class="gf-note">('+esc(e.source)+')</span>':'')+'</li>').join('')+'</ol></details>'
+        :(l.missing?.length?'<p class="gf-note">'+esc(l.missing.join(' '))+'</p>':'<p class="gf-note">Not written yet.</p>')+(l.question_id?btn('core-section','Write this length',l.question_id):'');
+      return '<section class="gf-card"><div class="gf-portal-head"><h3>'+esc(sec.title)+'</h3><span class="gf-portal-status is-'+String(l.state).toLowerCase()+'"><span aria-hidden="true">'+mark+'</span> '+word+'</span></div>'+body+'</section>';
+    }
+    function renderCoreProposal(el){
+      s.copy=[];
+      if(!s.core){
+        el.innerHTML='<div class="gf-card"><p>Opening the Core Proposal…</p></div>';
+        if(!s.coreLoading){s.coreLoading=true;api('core_proposal').then(r=>{s.core=r;s.coreLoading=false;render();}).catch(e=>{s.coreLoading=false;message(e.message,true);});}
+        return;
+      }
+      const c=s.core.core,length=s.coreLength||'medium',n=c.pending.length,p=s.coreProgress;
+      const action=p?'<button type="button" class="btn btn-primary" disabled>Writing '+p.done+' of '+p.total+'…</button>'
+        :n?btn('core-generate',c.counts.current||c.counts.stale?'Update '+n+' section'+(n===1?'':'s'):'Generate core proposal','',true):'';
+      el.innerHTML='<section class="gf-card"><h2>Core Proposal</h2><p>The sections most funders ask for, written once from your approved facts and research at three lengths. New applications start from the matching section and tailor it to the funder. When a fact changes, only the sections built on it are marked out of date.</p>'+
+        '<p><strong>'+c.counts.current+' of '+c.counts.total+'</strong> current'+(c.counts.stale?' · '+c.counts.stale+' out of date':'')+(c.counts.missing?' · '+c.counts.missing+' not written':'')+(c.counts.needs_input?' · '+c.counts.needs_input+' need input':'')+'.</p>'+
+        '<div class="gf-ready-actions">'+action+'<span class="gf-note">Writing uses your workspace’s AI allowance, one section at a time.</span></div>'+
+        '<div class="gf-core-lengths" role="group" aria-label="Length">'+CORE_LENGTHS.map(([id,label])=>'<button type="button" class="btn btn-sm'+(id===length?' btn-primary':' btn-ghost')+'" data-action="core-length" data-id="'+id+'" aria-pressed="'+(id===length)+'">'+label+'</button>').join('')+'</div></section>'+
+        c.sections.map(sec=>coreSection(sec,length)).join('');
+    }
+    // Fix plan 2.2: the Portal Profile and the Portal pack. Values are copied
+    // with one click; every value shows the fact it came from.
+    function copyBtn(value,label){
+      if(!String(value||'').trim())return '';
+      s.copy=s.copy||[];const i=s.copy.push(String(value))-1;
+      return '<button type="button" class="btn btn-ghost btn-sm" data-action="copy-value" data-id="'+i+'" aria-label="Copy '+esc(label||'value')+'">Copy</button>';
+    }
+    function countLine(r){
+      const len=r.length??String(r.value||'').length,unit=r.unit||'characters';
+      if(r.limit?.value)return '<span class="gf-count'+(r.over?' is-over':'')+'">'+(r.over?'Over the limit: ':'')+len.toLocaleString('en-US')+' of '+Number(r.limit.value).toLocaleString('en-US')+' '+unit+'</span>';
+      return String(r.value||'').trim()?'<span class="gf-count">'+len.toLocaleString('en-US')+' characters</span>':'';
+    }
+    const PORTAL_STATUS={FILLED:['✓','Ready'],READY:['✓','Ready'],DRAFT:['●','Draft'],NEEDED:['○','Needed'],CONFLICT:['✕','Conflict: pick one'],OPTIONAL:['–','Optional']};
+    function portalStatus(st){const [mark,word]=PORTAL_STATUS[st]||PORTAL_STATUS.NEEDED;return '<span class="gf-portal-status is-'+String(st).toLowerCase()+'"><span aria-hidden="true">'+mark+'</span> '+word+'</span>';}
+    function sourceLine(sources){
+      if(!sources?.length)return '';
+      return '<span class="gf-note">From: '+sources.map(x=>esc(x.display_name)+(x.source_reference?' ('+esc(x.source_reference)+(x.source_locator?', '+esc(x.source_locator):'')+')':'')).join('; ')+'</span>';
+    }
+    function portalField(f){
+      const owner=s.data.role==='OWNER';
+      let body='';
+      if(f.status==='FILLED')body='<div class="gf-portal-value">'+esc(f.value)+'</div>'+sourceLine(f.sources)+(f.chosen?'<span class="gf-note">Chosen for portals from '+f.options.length+' approved values.</span>':'');
+      else if(f.status==='CONFLICT')body='<p class="gf-note">Approved facts disagree. Pick the one portals should use; no fact is changed.</p><ul class="gf-portal-options">'+f.options.map(o=>'<li><span>'+esc(o.value)+'</span> '+sourceLine([o.source])+(owner?btn('portal-pick','Use this',f.id+'|'+o.fact_id):'')+'</li>').join('')+'</ul>'+(owner?'':'<p class="gf-note">An executive owner picks between approved values.</p>');
+      else body='<label class="gf-sr" for="gf-portal-'+f.id+'">'+esc(f.label)+'</label><div class="gf-portal-entry"><input id="gf-portal-'+f.id+'" name="portal-'+f.id+'" type="text" placeholder="'+(f.format==='date'?'For example 2021-01-05':'Enter the value')+'">'+btn('portal-save','Save',f.id)+'</div>'+(f.hints?.length?'<span class="gf-note">'+esc(f.hints.join('. '))+'.</span>':'')+'<span class="gf-note">'+(owner?'Saved as an approved fact labeled “Entered in Portal Profile.”':'Saved to Truth Review for an owner to approve.')+'</span>';
+      return '<li class="gf-portal-field"><div class="gf-portal-head"><strong>'+esc(f.label)+'</strong>'+portalStatus(f.status)+'</div>'+body+'<div class="gf-portal-tools">'+(f.status==='FILLED'?copyBtn(f.value,f.label)+countLine({value:f.value,limit:f.limit?{value:f.limit}:null,over:f.limit&&f.value.length>f.limit}):'')+'</div></li>';
+    }
+    function renderPortalProfile(el){
+      s.copy=[];
+      const p=s.data.portal_profile;if(!p){el.innerHTML='<div class="gf-card"><p>Portal Profile is not available.</p></div>';return;}
+      const groups=[...new Set(p.fields.map(f=>f.group))];
+      el.innerHTML='<section class="gf-card"><h2>Portal Profile</h2><p>The fields funder portals ask for first, filled from your approved facts. Copy each value into the portal. '+(p.needed?p.needed+' field'+(p.needed===1?' is':'s are')+' Needed':'Nothing is Needed')+(p.conflicts?' and '+p.conflicts+' need'+(p.conflicts===1?'s':'')+' a pick':'')+'.</p></section>'+
+        groups.map(g=>'<section class="gf-card"><h3>'+esc(g)+'</h3><ul class="gf-portal-list">'+p.fields.filter(f=>f.group===g).map(portalField).join('')+'</ul></section>').join('');
+    }
+    function portalPackView(){
+      s.copy=[];
+      const p=s.app.portal_pack;if(!p)return '<div class="gf-card"><p>The Portal pack is not available.</p></div>';
+      const sections=[...new Set(p.rows.map(r=>r.section))];
+      return '<section class="gf-card"><h3>Portal pack'+(p.template?': '+esc(p.template.name):'')+'</h3><p>Every value in the order the portal asks for it, ready to copy. '+(p.needed?p.needed+' still need'+(p.needed===1?'s':'')+' a value. ':'')+(p.over?p.over+' '+(p.over===1?'is':'are')+' over the portal’s limit. ':'')+'Fill profile values once in <button type="button" class="btn btn-ghost btn-sm" data-tab="portal">Portal Profile</button>; they apply to every application. OA never signs in to a portal or submits for you.</p></section>'+
+        sections.map(sec=>'<section class="gf-card"><h4>'+esc(sec)+'</h4><ul class="gf-portal-list">'+p.rows.filter(r=>r.section===sec).map(r=>'<li class="gf-portal-field'+(r.over?' is-over':'')+'"><div class="gf-portal-head"><strong>'+esc(r.label)+'</strong>'+portalStatus(r.status)+'</div>'+(String(r.value||'').trim()?'<div class="gf-portal-value">'+esc(r.value)+'</div>':'')+(r.note?'<span class="gf-note">'+esc(r.note)+'</span>':'')+(String(r.value||'').trim()?sourceLine(r.sources):'')+'<div class="gf-portal-tools">'+copyBtn(r.value,r.label)+countLine(r)+'</div></li>').join('')+'</ul></section>').join('');
+    }
+    // Fix plan 1.1: one checklist of what stands between this application and a
+    // draft. Each status is a word plus a symbol, so it reads without color.
+    const READY_STATUS={DONE:['✓','Done','is-done'],SUGGESTED:['●','Check','is-check'],BLOCKER:['✕','Blocked','is-blocked']};
+    // The funder's yearly giving from its IRS filings, with the source.
+    function givingView(locked){
+      const g=s.app.content.funder_giving,sel=s.app.content.amount_selection;let out='';
+      if(g?.status==='FOUND'){const f=g.latest;out='<p class="gf-note">IRS filings: '+esc(g.name)+' (EIN '+esc(g.ein)+')'+(f?.grants_paid!=null?' paid $'+Number(f.grants_paid).toLocaleString('en-US')+' in grants in its '+esc(f.tax_year)+' filing year ('+esc(f.form)+')':'')+'. Source: <a href="'+esc(g.source_url)+'" target="_blank" rel="noopener">ProPublica Nonprofit Explorer</a>.</p>';}
+      else if(g?.status==='AMBIGUOUS')out='<p class="gf-note">Several funders match “'+esc(g.query)+'” in IRS filings: '+g.candidates.map(c=>esc(c.name+' ('+[c.city,c.state].filter(Boolean).join(', ')+', EIN '+c.ein+')')).join('; ')+'. Add the right EIN under Edit details & strategy.</p>';
+      else if(g?.status)out='<p class="gf-note">IRS giving: '+esc(g.reason||'no record found for this funder')+'</p>';
+      if(sel?.math&&sel.status==='PROPOSED')out+='<p class="gf-note">How OA suggested the amount: '+esc(sel.math)+'</p>';
+      return out+(!locked?btn('funder-giving',g?'Check IRS giving again':'Look up IRS giving'):'');
+    }
+    function readinessFix(i){
+      const f=i.fix;if(!f)return '';
+      if(f.tab)return '<button type="button" class="btn btn-ghost btn-sm" data-apptab="'+esc(f.tab)+'">'+esc(f.label||'Open')+'</button>';
+      if(f.view)return '<button type="button" class="btn btn-ghost btn-sm" data-tab="'+esc(f.view)+'">'+esc(f.label||'Open')+'</button>';
+      return '<button type="button" class="btn btn-ghost btn-sm" data-action="'+esc(f.action)+'" data-id=""'+(f.field?' data-focus="'+esc(f.field)+'"':'')+'>'+esc(f.label||'Fix')+'</button>';
+    }
+    function readinessPanel(locked){
+      const r=s.app.readiness;if(locked||!r)return '';
+      const blocked=r.items.filter(i=>i.status==='BLOCKER').length;
+      const draft=s.firstDraftProgress?'<button type="button" class="btn btn-primary" disabled>Drafting '+s.firstDraftProgress.done+' of '+s.firstDraftProgress.total+'…</button>'
+        :r.can_draft?btn('prepare-first-draft',s.app.content.first_draft?'Draft again':'Draft now','',true)
+        :'<button type="button" class="btn btn-primary" disabled aria-describedby="gf-ready-stop">Draft now</button>';
+      return '<section class="gf-card gf-readiness" aria-labelledby="gf-ready-title"><div class="gf-row"><h3 id="gf-ready-title">What’s between this application and a draft</h3>'+(r.ai_badge?'<span class="gf-ai-badge">'+esc(r.ai_badge)+'</span>':'')+'</div>'+
+        '<ul class="gf-ready-list">'+r.items.map(i=>{const [mark,word,cls]=READY_STATUS[i.status]||READY_STATUS.SUGGESTED;
+          return '<li class="gf-ready-item '+cls+'"><span class="gf-ready-status"><span aria-hidden="true">'+mark+'</span> '+word+'</span><span class="gf-ready-text"><strong>'+esc(i.label)+'</strong> '+esc(i.detail)+'</span><span class="gf-ready-fixes">'+(i.accept?btn('accept-suggestion','Accept',i.accept.item,true):'')+readinessFix(i)+'</span></li>';}).join('')+'</ul>'+
+        '<div class="gf-ready-actions">'+draft+'<p class="gf-note" id="gf-ready-stop">'+(blocked?'Draft now is stopped by '+(blocked===1?'the item':'the '+blocked+' items')+' marked Blocked.':'Items marked Check become notes on the draft. Saved answers are kept. Draft now uses your workspace’s AI allowance; final approval still needs your review of the questions, strategy and claims.')+'</p></div></section>';
+    }
+    // Notes that travel with the draft, plus the kept standard-question draft.
+    function draftNotes(){
+      const fd=s.app.content.first_draft,archive=s.app.content.standard_draft_archive;let out='';
+      const tpl=s.app.content.portal_template,std=s.app.questions.some(q=>q.standard_set);
+      if(tpl||std)out+='<div class="gf-callout"><strong>'+(tpl?'Template questions:':'Standard questions:')+'</strong> '+(tpl?'these answers use likely questions from a portal template'+(std?' plus OA’s standard questions for the steps it hasn’t captured':'')+'. Confirm each one in the portal.':'these answers are written to OA’s standard grant questions, not the funder’s form.')+' Paste or upload the funder’s questions to replace them; this draft will be kept for reference. '+btn('paste-questions','Paste questions')+'</div>';
+      if(fd?.flags?.length)out+='<section class="gf-card gf-draft-notes"><h3>Notes on this draft</h3><ul>'+fd.flags.map(f=>'<li><strong>'+esc(f.label)+':</strong> '+esc(f.detail)+'</li>').join('')+'</ul></section>';
+      if(archive?.answers?.length)out+='<details class="gf-card"><summary>Earlier provisional draft (kept for reference)</summary>'+archive.answers.map(a=>'<h4>'+esc(a.question)+'</h4><p>'+esc(a.draft_text)+'</p>').join('')+'</details>';
+      return out;
+    }
+    const SCAN_KINDS={PROHIBITION:'Prohibition',DISCLOSURE:'Disclosure rule',MENTION:'Mention',FUNDER_SIDE:'Funder’s own use (not a rule for you)'};
+    function aiScanView(p){
+      const scan=p.scan||{};const n=scan.sources?.length||0;
+      return '<p>Checked '+esc(p.checked_date)+' · Responsible: '+esc(p.responsible_human)+' · '+n+' funder source'+(n===1?'':'s')+(scan.complete===false&&n?' (first '+Number(scan.scanned_characters||0).toLocaleString('en-US')+' of '+Number(scan.total_characters||0).toLocaleString('en-US')+' characters)':'')+'</p>'+
+        (scan.matches?.length?'<p>What OA found:</p><ul>'+scan.matches.map(m=>'<li><strong>'+esc(SCAN_KINDS[m.kind]||m.kind)+':</strong> “'+esc(m.quote)+'” <span class="gf-note">'+esc([m.title,m.locator].filter(Boolean).join(', '))+'</span></li>').join('')+'</ul>':'<p>'+(n?'No AI language found in the funder sources.':'No funder source captured yet. OA checks again when one is added.')+'</p>')+
+        (p.source_urls?.length?'<p class="gf-note">Funder pages on file: '+p.source_urls.map(esc).join(' · ')+'</p>':'');
+    }
+    function aiConditionsView(locked){const r=s.app.ai_condition_review,p=r?.conditions,auto=!!p?.automatic;return '<section class="gf-card"><h3>Application-specific AI conditions</h3>'+(r?.badge?'<p class="gf-ai-badge">'+esc(r.badge)+'</p>':'')+(auto?'<p>OA checks this funder’s captured sources for AI rules and records what it finds under your organization’s AI policy. Only a funder prohibition stops AI drafting. Edit the conditions yourself only if OA misread the source or you have the funder’s rules from somewhere else.</p>':'<p>Check the governing funder, program, cycle and application stage before preparation or drafting. A historical policy from the research library does not establish today’s rule. Applicant drafting and reviewer confidentiality rules are separate.</p><p>'+esc(r?.review_current?'Source review is current':'Source review required before AI generation')+'</p>')+(!locked&&s.data.role==='OWNER'?btn('ai-conditions',auto?'Edit conditions yourself':'Review governing AI conditions'):'')+(r?.generation_blocker?'<p class="gf-note">'+esc(r.generation_blocker)+'</p>':'')+(auto?aiScanView(p):p?'<p>Checked '+esc(p.checked_date)+' · Responsible human: '+esc(p.responsible_human)+'</p><p>Preparation: '+esc(label(p.preparation))+' · Editing: '+esc(label(p.editing))+' · Substantive generation: '+esc(label(p.substantive_generation))+'</p><blockquote>'+esc(p.source_quote)+'</blockquote><p>'+esc(p.source_url)+' · '+esc(p.source_locator)+'</p><p>Disclosure: '+esc(label(p.disclosure))+' · '+esc(p.disclosure_format)+'</p><p>'+esc(p.disclosure_text)+'</p><p>Confidentiality: '+esc(p.confidentiality)+' · Prohibited data: '+esc(p.prohibited_data)+'</p><p>Reviewer conditions (separate): '+esc(p.reviewer_conditions)+'</p><p>'+esc(p.unresolved)+'</p>':'<p>No reviewed policy recorded. Unknown permission stays unknown. You can record “Not stated” after checking the complete governing source.</p>')+'</section>';}
     function showAIConditions(){const r=s.app.content.ai_conditions||{},permissions=['UNKNOWN','ALLOWED','PROHIBITED','NOT_STATED'];const fields=['source_url','source_locator','policy_date','checked_date','responsible_human'];dialog('Governing AI conditions','<p>Scope: '+esc(s.app.content.funder_name)+' / '+esc(s.app.content.grant_program_name)+' / '+esc(s.app.content.application_cycle)+' / '+esc(s.app.content.revision_workflow?.stage||'FULL_APPLICATION')+'</p>'+select('source_document_id','Governing source document',docs(),r.source_document_id)+fields.map(k=>field(k,k==='source_url'?'Source URL (optional for an uploaded original)':label(k),r[k],k.endsWith('date')?'date':'text')).join('')+area('source_quote','Exact governing source quote',r.source_quote)+['preparation','editing','substantive_generation'].map(k=>select(k,label(k),permissions,r[k]||'UNKNOWN')).join('')+select('disclosure','Disclosure requirement',['UNKNOWN','REQUIRED','NOT_REQUIRED','NOT_STATED'],r.disclosure||'UNKNOWN')+select('disclosure_question_id','Application field containing the disclosure',[['','No answer field'],...s.app.questions.map(q=>[q.id,q.question_text])],r.disclosure_question_id)+select('disclosure_document_id','Reviewed disclosure attachment',docs(),r.disclosure_document_id)+['disclosure_format','disclosure_text','confidentiality','prohibited_data','reviewer_conditions','unresolved','review_note'].map(k=>area(k,label(k),r[k])).join('')+check('reviewed','I checked these conditions against the complete governing source'),async f=>mutate('save_ai_conditions',{conditions:Object.fromEntries(['source_document_id',...fields,'source_quote','preparation','editing','substantive_generation','disclosure','disclosure_question_id','disclosure_document_id','disclosure_format','disclosure_text','confidentiality','prohibited_data','reviewer_conditions','unresolved','review_note'].map(k=>[k,f.get(k)]).concat([['reviewed',f.has('reviewed')]]))}));}
     function reviewerView(locked){const w=s.app.content.revision_workflow;return '<section class="gf-card"><h3>Reviewer responses & application stage</h3><p>Keep exact comments, the actual criterion, needed evidence/decision and a substantive revision together. Funders’ decisions and stated reasons remain separate from internal interpretations; an internal score is not an award.</p>'+(!locked?btn('reviewer-register','Edit stage & reviewer responses'):'')+(w?'<p>Stage: '+esc(label(w.stage))+' · '+esc(w.stage_requirements)+'</p><p>Invitation: '+esc(label(w.invitation_status))+' · Contact restrictions: '+esc(w.contact_restrictions)+'</p>'+w.comments.map(r=>'<details class="gf-card"><summary>'+esc(r.criterion)+' · '+esc(label(r.issue_type))+' · '+esc(label(r.status))+'</summary><blockquote>'+esc(r.comment)+'</blockquote><p>'+esc(r.private_input?'Confidential: excluded from AI inputs and funder exports':'Source-traced reviewer comment')+'</p><p>Owner: '+esc(r.owner)+' · Needed: '+esc(r.needed_decision)+'</p><p>Response: '+esc(r.response)+'</p><blockquote>'+esc(r.revision_quote)+'</blockquote><p>'+esc(r.resolution_reason)+'</p></details>').join('')+'<p>Official decision: '+esc(w.decision_quote||'Not supplied')+'</p><p>Internal interpretation: '+esc(w.internal_interpretation||'None')+'</p>':'<p>No reviewer comments saved. Begin with the actual inquiry, full-application or resubmission requirements.</p>')+(s.app.reviewer_issues||[]).map(r=>'<p class="gf-note">'+esc(r.message)+'</p>').join('')+'</section>';}
     function showReviewerRegister(){const w=s.app.content.revision_workflow||{stage:'FULL_APPLICATION',comments:[]},rows=[...w.comments,{}],top=['source_locator','invitation','contact_restrictions','stage_requirements','decision_locator','decision_quote','internal_interpretation'];const cols=['comment','source_locator','criterion','owner','needed_decision','response','revised_locator','revision_quote','resolution_reason'];dialog('Stage & reviewer-response register','<p>Leave the new comment blank to skip it. Resolving a comment requires an exact revision location and a substantive response. Confidential comments are kept internal. Actual invitation and contact rules control this stage.</p>'+select('stage','Application stage',['INQUIRY','FULL_APPLICATION','RESUBMISSION'],w.stage)+select('source_document_id','Stage / decision source',docs(),w.source_document_id)+area('source_quote','Exact stage requirements quote',w.source_quote)+select('invitation_status','Source-stated invitation position',['UNKNOWN','NOT_STATED','OPEN','INVITED','PROHIBITED'],w.invitation_status||'UNKNOWN')+top.map(k=>area(k,label(k),w[k])).join('')+rows.map((r,i)=>'<details class="gf-card" open><summary>'+esc(r.criterion||'Add a reviewer comment')+'</summary>'+select('r'+i+'source_document_id','Comment source',docs(),r.source_document_id)+select('r'+i+'issue_type','Issue type',['CLARITY','EVIDENCE','DESIGN','CAPACITY','BUDGET','FIT','COMPLIANCE'],r.issue_type||'EVIDENCE')+select('r'+i+'status','Resolution state',['OPEN','RESOLVED'],r.status||'OPEN')+cols.map(k=>area('r'+i+k,label(k),r[k])).join('')+select('r'+i+'question_id','Revised answer',[['','Use a revised document instead'],...s.app.questions.map(q=>[q.id,q.question_text])],r.question_id)+select('r'+i+'document_id','Revised document',docs(),r.document_id)+'</details>').join(''),async f=>mutate('save_reviewer_register',{workflow:Object.fromEntries(['stage','source_document_id','source_quote','invitation_status',...top].map(k=>[k,f.get(k)]).concat([['comments',rows.map((r,i)=>Object.fromEntries([['id',r.id],...['source_document_id','issue_type','status','question_id','document_id',...cols].map(k=>[k,f.get('r'+i+k)])])).filter(r=>r.comment?.trim())]]))}));}
@@ -826,28 +1025,41 @@
         await perform('research-search','0');
       };
     }
+    // The one-time question (fix plan 3.1): which programs run today, and
+    // which ran in the past with results. Shown until it is answered.
+    function programStatusHidden() { try { return localStorage.getItem("gf-program-check:" + s.orgId) === "later"; } catch { return false; } }
+    function programStatusCard(where) {
+      const c = s.data.program_check;
+      if (!c?.ask || s.data.role !== "OWNER" || (where === "start" && programStatusHidden())) return "";
+      const n = c.unconfirmed;
+      return '<section class="gf-callout gf-program-check" aria-labelledby="gf-program-check-' + where + '"><h3 id="gf-program-check-' + where + '">Which of your programs run today, and which ran in the past with results?</h3><p>' +
+        (c.all_planned ? 'Every program is marked as planned, so drafts can only describe your work as plans. ' : '') +
+        'Tell OA once and drafts can lead with real results. ' + n + ' program' + (n === 1 ? ' has' : 's have') + ' not been checked.</p><p>' +
+        btn("program-status", "Check program status", "", true) + (where === "start" ? btn("program-status-later", "Not now") : "") + "</p></section>";
+    }
+    function resultsLine(p) {
+      if (!p) return "No results linked";
+      const parts = [p.results_ready ? p.results_ready + " ready for drafting" : "", p.results_waiting ? p.results_waiting + " waiting for review" : ""].filter(Boolean);
+      return parts.length ? "Results linked: " + parts.join(", ") : "No results linked";
+    }
     function renderPrograms(el) {
+      const c = s.data.program_check || { programs: [] };
+      const owner = s.data.role === "OWNER";
       el.innerHTML =
         '<div class="gf-row"><h2>Program records</h2>' +
-        (s.data.role === "OWNER"
-          ? btn("program", "Add program", "", true)
-          : "") +
-        '</div><div class="gf-grid">' +
+        (owner ? '<div class="gf-portal-tools">' + btn("program", "Add program", "", true) + (c.results ? btn("link-results", "Link results to programs") : "") + "</div>" : "") +
+        "</div>" + programStatusCard("programs") +
+        (owner && c.unlinked_results ? '<p class="gf-note">' + c.unlinked_results + ' result' + (c.unlinked_results === 1 ? ' is' : 's are') + ' not linked to a program. Linking tells OA which program produced each result and when. ' + btn("link-results", "Link results") + "</p>" : "") +
+        '<div class="gf-grid">' +
         s.data.brain.programs
-          .map(
-            (p) =>
-              '<article class="gf-card">' +
-              pill(p.status) +
-              '<h3 style="margin-top:16px">' +
-              esc(p.name) +
-              "</h3><p>" +
-              esc(p.description) +
-              '</p><p class="gf-meta">' +
-              esc(p.primary_geography || "Geography not entered") +
-              "</p>" +
-              btn("program", "View / edit", p.id) +
-              "</article>",
-          )
+          .map((p) => {
+            const info = c.programs.find((x) => x.id === p.id);
+            return '<article class="gf-card"><span class="gf-pill">' + esc(programStatus(p.status)) + "</span>" +
+              (info && !info.confirmed ? ' <span class="gf-meta">Status not checked yet</span>' : "") +
+              '<h3 style="margin-top:16px">' + esc(p.name) + "</h3><p>" + esc(p.description) + '</p><p class="gf-meta">' +
+              esc(p.primary_geography || "Geography not entered") + "<br>" + esc(resultsLine(info)) + "</p>" +
+              btn("program", "View / edit", p.id) + "</article>";
+          })
           .join("") +
         "</div>";
     }
@@ -867,10 +1079,10 @@
               '<div class="gf-meta">' +
               esc(d.filename || "User can provide") +
               "</div></td><td>" +
-              (d.extraction_status !== 'COMPLETE' ? '<strong>Needs another reading attempt</strong>' : d.document_type === 'GRANT_APPLICATION' ? 'Ready as an application source' : d.fact_extraction?.status === 'COMPLETE' ? 'All sections processed' : d.fact_extraction ? d.fact_extraction.next_batch + ' of ' + d.fact_extraction.total_batches + ' sections processed' : 'Text ready · no section progress recorded') +
+              (d.extraction_status !== 'COMPLETE' ? '<strong>Needs another reading attempt</strong>' : d.document_type === 'GRANT_APPLICATION' ? 'Ready as an application source' : d.document_type === 'FUNDER_PAGE' ? 'Funder page (public copy), used as a funder source' : d.fact_extraction?.status === 'COMPLETE' ? 'All sections processed' : d.fact_extraction ? d.fact_extraction.next_batch + ' of ' + d.fact_extraction.total_batches + ' sections processed' : 'Text ready · no section progress recorded') +
               "</td><td>" + s.data.brain.facts.filter(f => f.source_document_id === d.id).length +
               "</td><td>" +
-              (d.document_type !== 'GRANT_APPLICATION' && d.sensitivity_level !== 'RESTRICTED' && d.fact_extraction?.status !== 'COMPLETE' ? btn('prepare-document', d.fact_extraction ? 'Resume reading' : 'Read & suggest facts', d.id, true) : '') +
+              (!['GRANT_APPLICATION', 'FUNDER_PAGE'].includes(d.document_type) && d.sensitivity_level !== 'RESTRICTED' && d.fact_extraction?.status !== 'COMPLETE' ? btn('prepare-document', d.fact_extraction ? 'Resume reading' : 'Read & suggest facts', d.id, true) : '') +
               btn('review-document', 'Review facts', d.id) + btn("document", "Details & original", d.id) +
               "</td></tr>",
           )
@@ -938,13 +1150,37 @@
     }
     function proposalView(locked){const r=s.app.proposal_analysis||{},saved=s.app.content.proposal_review;return '<section class="gf-card"><h3>Review the whole proposal</h3><p>Check the funding case across all answers, the shared budget and actual funder criteria. This review does not calculate eligibility, a funder score or funding probability.</p>'+(!locked&&s.data.role==='OWNER'?btn('proposal-review','Review criteria & complete proposal'):'')+'<p>'+esc(saved?.reviewed&&saved.signature===r.signature?'Whole-proposal review is current.':'Whole-proposal review is unresolved or stale.')+'</p>'+[...(r.issues||[]),...(r.warnings||[])].map(i=>'<p class="gf-note">'+esc(i.message)+'</p>').join('')+'<h4>Supplied funder criteria</h4>'+(r.criteria||[]).map(c=>'<blockquote>'+esc(c.text)+'</blockquote><p>'+esc(c.source_locator||'Compare with original')+'</p>').join('')+(!(r.criteria||[]).length?'<p>No funder rubric supplied. The following is an editorial checklist, not invented funder scoring.</p>':'')+(r.editorial_checklist||[]).map(x=>'<p>'+esc(x)+'</p>').join('')+'</section>';}
     function showProposalReview(){const r=s.app.proposal_analysis||{};dialog('Whole-proposal review','<p>Read the complete proposal and original criteria. A suggested match is not proof that a criterion is answered.</p>'+(r.criteria||[]).map((c,i)=>'<section class="gf-card"><blockquote>'+esc(c.text)+'</blockquote><label>Answers addressing this criterion<select multiple name="criterion'+i+'">'+options(s.app.questions.map(q=>[q.id,q.question_text.split('\n')[0]]),'')+'</select></label>'+area('criterion_note'+i,'How the answers satisfy this criterion')+'</section>').join('')+(r.issues||[]).map(i=>'<p class="gf-note">'+esc(i.message)+'</p>').join('')+area('note','Whole-proposal finding, evidence applicability and remaining limitations')+check('reviewed','I reviewed the whole proposal, costed scope and applicable funder criteria'),async f=>mutate('review_proposal',{reviewed:f.has('reviewed'),note:f.get('note'),criteria:(r.criteria||[]).map((c,i)=>({id:c.id,status:'COVERED',question_ids:f.getAll('criterion'+i),note:f.get('criterion_note'+i)}))}));}
-    function applicationImportView(locked){
+    // Fix plan 1.4: getting the questions in never dead-ends. Paste first,
+    // upload second, draft without them third (with a portal template when
+    // OA knows the funder's common form).
+    function provisionalOnly(){const q=s.app.questions||[];return q.length>0&&q.every(x=>x.standard_set||x.template_id);}
+    function questionIntakeView(locked){
+      if(locked||((s.app.questions||[]).length&&!provisionalOnly()))return '';
+      const k=s.app.question_intake||{},t=k.template,m=s.app.content.application_import;
+      const said=k.message||(m?.diagnosis?.message)||'Load the funder’s questions to draft real answers.';
+      const usingTemplate=!!s.app.content.portal_template;
+      return '<section class="gf-card gf-intake" aria-labelledby="gf-intake-title"><h3 id="gf-intake-title">Get the funder’s questions in</h3><p class="gf-intake-message">'+esc(said)+'</p>'+
+        (k.portal?.url?'<p class="gf-note">Portal: <a href="'+esc(k.portal.url)+'" target="_blank" rel="noopener">'+esc(k.portal.name)+'</a>. Sign in there yourself; OA never signs in or submits for you.</p>':'')+
+        '<ol class="gf-intake-paths">'+
+        '<li><h4>Paste the questions</h4><p>Copy them from the portal or the funder’s instructions, all at once. OA splits them into questions and reads character and word limits.</p><label class="gf-sr" for="gf-paste">Pasted questions</label><textarea id="gf-paste" rows="8" placeholder="Paste every question, with its limit if the portal shows one.">'+esc(s.pasteText||'')+'</textarea>'+btn('load-pasted','Load questions','',true)+
+        '<p class="gf-note" style="margin-top:10px">Only have screenshots of the portal form? OA can read them into the box above for you to check. Up to six at a time; every two screenshots use one AI reading.</p>'+
+        '<label class="gf-sr" for="gf-shots">Screenshots of the form</label><input type="file" id="gf-shots" accept="image/png,image/jpeg,image/webp,image/gif" multiple> '+btn('read-screenshots','Read screenshots')+
+        (s.pasteNote?'<p class="gf-note" role="status">'+esc(s.pasteNote)+'</p>':'')+'</li>'+
+        '<li><h4>Upload the application</h4><p>A PDF, Word (DOCX) or text file of the application, up to 3 MB.</p>'+btn('attach-application','Upload application')+'</li>'+
+        '<li><h4>Draft without the funder’s questions</h4>'+(t?'<p>'+(usingTemplate?'Using likely questions from the '+esc(t.name)+' template. ':'Start from the '+esc(t.name)+' template: likely questions to confirm in the portal. ')+(t.missing_steps?.length?'It doesn’t have '+esc(t.missing_steps.length<2?t.missing_steps.join(''):t.missing_steps.slice(0,-1).join(', ')+' or '+t.missing_steps.at(-1))+' yet, so OA’s standard questions stand in for those. ':'')+esc(t.note||'')+'</p>'+(usingTemplate?'':btn('apply-template','Use the template',t.id)):'<p>Draft now (above) writes to OA’s standard grant questions. They are replaced, and the draft kept for reference, when the funder’s questions arrive.</p>')+'</li>'+
+        ((k.saved_templates||[]).length?'<li><h4>Start from your saved template</h4>'+(k.saved_templates||[]).map(x=>'<p>'+esc(x.name)+' · '+x.question_count+' question'+(x.question_count===1?'':'s')+(x.source_funder?', saved from '+esc(x.source_funder):'')+(x.saved_at?' on '+esc(new Date(x.saved_at).toLocaleDateString()):'')+'. Likely questions to confirm in the portal. '+btn('apply-template','Use this template',x.id)+(s.data.role==='OWNER'?btn('remove-template','Remove',x.id):'')+'</p>').join('')+'</li>':'')+
+        '</ol>'+(m?'<details><summary>What OA checked</summary>'+applicationImportView(false,true)+'</details>':'')+'</section>';
+    }
+    function applicationImportView(locked,embedded=false){
       const a=s.app.content,m=a.application_import;if(!m)return '';
+      if(!embedded&&!locked&&(!(s.app.questions||[]).length||provisionalOnly()))return '';
       const publicLink=value=>{try{const u=new URL(value);if(!/^https?:$/.test(u.protocol)||u.username||u.password||[...u.searchParams.keys()].some(k=>/^(?:access_token|token|api_key|key|secret|session|authorization|auth|code|signature|sig)$/i.test(k)))return '';return '<a href="'+esc(u.href)+'" target="_blank" rel="noopener">Open captured source</a>';}catch{return '';}};
       const receipt=(r,retry=false)=>'<div><strong>'+esc(retry?'Latest retry: ':'')+esc(r.diagnosis?.title||label(r.status))+'</strong> '+publicLink(r.url)+(r.diagnosis?'<p>'+esc(r.diagnosis.message)+'</p>':(r.warnings||[]).map(w=>'<p class="gf-note">'+esc(w)+'</p>').join(''))+((r.attempts||[]).length?'<details open><summary>Sources checked</summary>'+r.attempts.map(x=>'<p>'+esc(x.url||'Source URL withheld')+'<br>'+esc(x.reason||label(x.code))+'</p>').join('')+'</details>':'')+'</div>';
       const source=a.source_metadata||{};
       const identity=a.entry_path==='STANDALONE'?'<p class="gf-note">Standalone grant: '+esc(a.grant_program_name)+' · Funder: '+esc(a.funder_name||'Not entered')+' · Cycle: '+esc(a.application_cycle||'Not entered')+'. Compare your entries with the actual funder requirements.</p>':'<p class="gf-note">Captured funder: '+esc(source.fields?.funder_name||'Unknown')+' · Program: '+esc(source.fields?.grant_program_name||'Unknown')+' · Cycle: '+esc(source.fields?.application_cycle||'Unknown')+' · Deadline: '+esc(source.fields?.deadline||'Unknown')+'</p><p class="gf-note">Source review: '+esc(label(source.review_status||'UNVERIFIED'))+' · Last verified: '+esc(source.verified_at||'Not recorded')+'</p>';
-      return '<section class="gf-card"><h3>Application source</h3>'+receipt(m)+(m.last_retry?receipt(m.last_retry,true):'')+identity+(source.warnings||[]).map(w=>'<p class="gf-note">'+esc(w)+'</p>').join('')+(!locked?btn('retry-application-import','Retry with corrected source')+btn('attach-application','Upload complete application'):'')+'<p class="gf-note">Retry checks at most three public pages. It uses no AI calls, preserves saved answers, and asks you to review changes to existing questions.</p></section>';
+      const body=receipt(m)+(m.last_retry?receipt(m.last_retry,true):'')+identity+(source.warnings||[]).map(w=>'<p class="gf-note">'+esc(w)+'</p>').join('');
+      if(embedded)return body+(!locked?btn('retry-application-import','Try a different public link'):'')+'<p class="gf-note">A different link is checked once, on at most three public pages, with no AI calls. Login portals are never fetched.</p>';
+      return '<section class="gf-card"><h3>Application source</h3>'+body+(!locked?btn('retry-application-import','Retry with corrected source')+btn('attach-application','Upload complete application'):'')+'<p class="gf-note">Retry checks at most three public pages. It uses no AI calls, preserves saved answers, and asks you to review changes to existing questions.</p></section>';
     }
     function renderApplication(el) {
       const app = s.app,
@@ -965,7 +1201,7 @@
         btn("export-docx", "Export DOCX") +
         btn("export-zip", "Funder package") +
         (s.data.role==="OWNER"?btn("export-internal_zip", "Internal review package") + btn("export-json", "Internal evidence JSON"):"") +
-        '</div></div>' + (!locked ? '<div class="gf-callout"><strong>Prepare the application: </strong>Import the complete questions, then let OA propose the best supported program and prepare the answers together. '+(s.app.ai_condition_review?.can_generate?btn('prepare-first-draft',s.firstDraftProgress?'Preparing '+s.firstDraftProgress.done+' / '+s.firstDraftProgress.total:'Prepare first draft','',true):btn('ai-conditions','Review AI conditions before drafting'))+'<p class="gf-note">Uses your workspace’s AI allowance. Saved answers are preserved. OA fills supported fields and drafts narratives; signatures, commitments and unsupported details stay in Needs My Input. Review the original questions, proposed strategy and claims before approval.</p></div>' : '') + (a.program_selection?.status==='PROPOSED'?'<div class="gf-card"><strong>Proposed program: '+esc(s.data.brain.programs.find(p=>p.id===a.primary_program_id)?.name||'Review program selection')+'</strong><p>'+esc(a.program_selection.reason)+'</p><p class="gf-note">Review this choice in Strategy &amp; eligibility before approval.</p></div>':'') + applicationImportView(locked) + '<div class="gf-tabs">' +
+        '</div></div>' + readinessPanel(locked) + questionIntakeView(locked) + applicationImportView(locked) + '<div class="gf-tabs">' +
         [
           ["questions", "Questions & drafts"],
           ["requirements", "Source checklist"],
@@ -976,6 +1212,7 @@
           ["reviewers", "Reviewer responses"],
           ["attachments", "Attachments"],
           ["input", "Needs My Input"],
+          ["portal-pack", "Portal pack"],
           ["review", "QA & human review"],
           ["history", "History"],
         ]
@@ -996,9 +1233,14 @@
       else if(s.appTab==="project")box.innerHTML=projectView(locked);
       else if(s.appTab==="proposal")box.innerHTML=proposalView(locked);
       else if(s.appTab==="ai-conditions")box.innerHTML=aiConditionsView(locked);
+      else if(s.appTab==="portal-pack")box.innerHTML=portalPackView();
       else if(s.appTab==="reviewers")box.innerHTML=reviewerView(locked);
       else if (s.appTab === "questions") {
-        box.innerHTML =
+        const intake = s.app.question_intake || {}, ownQs = (s.app.questions || []).filter((q) => !q.standard_set && !q.template_id);
+        const saveTemplate = !locked && s.data.role === "OWNER" && intake.portal && ownQs.length
+          ? '<div class="gf-card gf-template-save"><div class="gf-row"><p style="margin:0">Will you apply through ' + esc(intake.portal.name) + ' again? Save these ' + ownQs.length + " question" + (ownQs.length === 1 ? "" : "s") + " as a template, and the next application on " + esc(intake.portal.name) + " can start from them.</p>" + btn("save-template", "Save as a template") + "</div></div>"
+          : "";
+        box.innerHTML = draftNotes() + saveTemplate +
           '<div class="gf-card"><div class="gf-row"><h3>Application source</h3><div>' +
           (a.source_document_id?btn("document", "View original & extraction", a.source_document_id):"") + (!locked?btn("attach-application","Add complete application source"):"") +
           (s.app.writing_brief?.grant.sources||[]).filter(d=>d.id!==a.source_document_id).map(d=>btn("document", "Read "+d.title,d.id)).join(" ") +
@@ -1062,7 +1304,7 @@
                 ) +
                 '</p><div class="gf-toolbar">' +
                 (!locked
-                  ? (q.question_type === 'NARRATIVE' && a.parser_reviewed && a.strategy?.approved ? btn("draft", "Draft from evidence", q.id) : '<span class="gf-note">' + (ans?.draft_method==='APPROVED_FIELD_COPY'?'Copied from approved facts. Review this value.':q.question_type !== 'NARRATIVE'?'Enter this response yourself.':'Review extraction and strategy to enable individual redrafting.') + '</span>') +
+                  ? (q.question_type === 'NARRATIVE' && a.strategy?.approved ? btn("draft", "Draft from evidence", q.id) : '<span class="gf-note">' + (ans?.draft_method==='APPROVED_FIELD_COPY'?'Copied from approved facts. Review this value.':q.question_type !== 'NARRATIVE'?'Enter this response yourself.':'Approve the strategy to enable individual redrafting.') + '</span>') +
                     btn("save-answer", "Save & select evidence", q.id, true) +
                     btn("audit", "Audit claims", q.id) +
                     btn("approve-answer", "Approve answer", q.id)
@@ -1120,12 +1362,12 @@
                 : btn("strategy", "Generate strategy"))
             : "") +
           "</div>" + strategyStatus() + "<p><strong>Selected program:</strong> " +
-          esc(p?.name || "Not selected") +
+          esc(p?.name || "Not selected") + (a.program_selection?.status==='PROPOSED'?' (OA suggested)':'') +
           '</p><p class="gf-note">Request amount: ' +
-          esc(a.request_amount ?? "Not set") +
+          esc(a.request_amount!=null&&a.request_amount!==''?'$'+Number(a.request_amount).toLocaleString('en-US'):"Not set") + (a.amount_selection?.status==='PROPOSED'&&a.amount_selection.amount===Number(a.request_amount)?' (OA suggested)':'') +
           " · Deadline: " +
           esc(a.deadline || "Not confirmed") +
-          "</p>" +
+          "</p>" + givingView(locked) +
           (a.recommendation?.ranked || [])
             .slice(0, 3)
             .map(
@@ -1411,6 +1653,84 @@
             message(s.app.content.reconciliation_preview?'Source imported. Review the proposed repairs before applying them.':'Source check completed. Review the application source result.');
           });
           retryDialog.querySelector('[type="submit"]').textContent='Check source';
+        }else if(action==='core-length'){
+          s.coreLength=id;render();
+        }else if(action==='core-generate'||action==='core-section'){
+          const ids=action==='core-section'?[id]:[...s.core.core.pending];let failed=0;
+          s.coreProgress={done:0,total:ids.length};render();
+          try{
+            for(const qid of ids){
+              try{s.core=await api('core_proposal_section',{question_id:qid,revision:s.core.app.revision});}
+              catch(e){failed++;if(e.status===409)s.core=await api('core_proposal');}
+              s.coreProgress={done:s.coreProgress.done+1,total:ids.length};render();
+            }
+          }finally{s.coreProgress=null;}
+          render();
+          const c=s.core.core;
+          message(failed?failed+' section'+(failed===1?'':'s')+' could not be written. Try again.':c.counts.needs_input?'Done. '+c.counts.needs_input+' section'+(c.counts.needs_input===1?' needs':'s need')+' more approved facts.':'Core Proposal is up to date.',!!failed);
+        }else if(action==='copy-value'){
+          const value=(s.copy||[])[Number(id)];
+          if(value==null)throw Error('Nothing to copy.');
+          await navigator.clipboard.writeText(value);
+          message('Copied.');
+        }else if(action==='portal-save'){
+          const value=main.querySelector('[name="portal-'+id+'"]')?.value||'';
+          if(!value.trim())throw Error('Enter a value first.');
+          const r=await api('save_portal_field',{brain_revision:s.data.brain.revision,field:id,value});
+          await refresh();
+          message(r.approved?'Saved. It now fills this field in every portal pack.':'Saved to Truth Review. It fills the field once an owner approves it.');
+        }else if(action==='portal-pick'){
+          const [field,fact]=String(id).split('|');
+          await api('save_portal_selection',{brain_revision:s.data.brain.revision,field,fact_id:fact});
+          await refresh();
+          message('Choice saved. Portals will use this value.');
+        }else if(action==='accept-suggestion'){
+          await mutate('accept_suggestion',{item:id});
+          message(id==='program'?'Program accepted.':'Request amount accepted.');
+        }else if(action==='funder-giving'){
+          await mutate('funder_giving');
+          const g=s.app.content.funder_giving;
+          message(g?.status==='FOUND'?'IRS giving found for '+g.name+'.':g?.status==='AMBIGUOUS'?'Several funders match this name. Add the funder’s EIN under Edit details & strategy.':(g?.reason||'No IRS giving record was found for this funder.'),g?.status!=='FOUND');
+        }else if(action==='paste-questions'){
+          const box=main.querySelector('#gf-paste');
+          if(box){box.scrollIntoView({block:'center',behavior:'smooth'});box.focus();}
+          else message('Use Add complete application source under Questions & drafts to paste or upload the funder’s questions.');
+        }else if(action==='load-pasted'){
+          const text=main.querySelector('#gf-paste')?.value||'';
+          if(!text.trim())throw Error('Paste the funder’s questions first.');
+          if(Object.keys(s.unsaved).some(id=>s.unsaved[id]!==s.app.answers.find(x=>x.question_id===id)?.draft_text))throw Error('Save your changed answers before loading new questions.');
+          await mutate('attach_application',{text,transcribed:!!s.pasteTranscribed});
+          s.pasteText='';s.pasteNote='';s.pasteTranscribed=false;
+          const n=s.app.questions.length;
+          message(n?'Loaded '+n+' question'+(n===1?'':'s')+'. Check them against the funder’s form, then use Draft now.':'OA could not find questions in that text. Paste each question on its own line, with its limit if the portal shows one.',!n);
+        }else if(action==='read-screenshots'){
+          const input=main.querySelector('#gf-shots'),files=[...(input?.files||[])];
+          if(!files.length)throw Error('Choose one or more screenshots of the form first.');
+          if(files.length>6)throw Error('Read at most six screenshots at a time.');
+          s.pasteText=main.querySelector('#gf-paste')?.value||'';
+          // Large screenshots are scaled down in the browser and sent two at a time.
+          const images=await Promise.all(files.map(f=>shrinkImage(f)));
+          let lines=0;const unreadable=[],texts=[];
+          for(let i=0;i<images.length;i+=2){
+            message('Reading screenshot'+(images.length===1?'':'s')+' '+(i+1)+(i+1<images.length?' and '+(i+2):'')+' of '+images.length+'…');
+            const r=await api('transcribe_screenshots',{application_id:s.app.id,images:images.slice(i,i+2)});
+            if(r.text)texts.push(r.text);lines+=r.lines;unreadable.push(...r.unreadable.map(u=>u.replace(/^Screenshot (\d+)/,(m,n)=>'Screenshot '+(i+Number(n)))));
+          }
+          s.pasteText=[s.pasteText.trim(),...texts].filter(Boolean).join('\n\n');s.pasteTranscribed=true;
+          s.pasteNote='Read '+lines+' line'+(lines===1?'':'s')+' from '+images.length+' screenshot'+(images.length===1?'':'s')+'. Check every line against the portal, fix anything misread, then choose Load questions.'+(unreadable.length?' Could not read: '+unreadable.join('; ')+'.':'');
+          render();message('Screenshots read. Check the text in the box, then load the questions.');
+        }else if(action==='save-template'){
+          const intake=s.app.question_intake||{};
+          dialog('Save as a '+esc(intake.portal?.name||'portal')+' template','<p>The next application on '+esc(intake.portal?.name||'this portal')+' can start from these questions. They will be marked as likely questions to confirm against the portal, because forms change.</p>'+field('name','Template name',intake.template?.name||((intake.portal?.name||'Portal')+' questions')),async v=>{
+            const r=await api('save_portal_template',{application_id:s.app.id,name:v.get('name')});
+            await refresh();message('Saved “'+r.template.name+'” (version '+r.template.version+', '+r.template.question_count+' questions).');
+          });
+        }else if(action==='remove-template'){
+          if(!confirm('Remove this saved template? Applications that already used it keep their questions.'))return;
+          await api('delete_portal_template',{template_id:id});await refresh();message('Template removed.');
+        }else if(action==='apply-template'){
+          await mutate('apply_portal_template',{template_id:id});
+          message('Loaded likely questions from the template. Confirm them in the portal, then use Draft now.');
         }else if(action==='attach-application'){
           dialog('Upload the complete application', '<p>Use the full application, including portal fields, instructions and attachments.</p><label>Application file (PDF, DOCX or text; maximum 3 MB)<input type="file" name="file" accept=".pdf,.docx,.txt"></label>'+area('text','Or paste all application questions')+'<p>Saved answers remain in place. If fields change, review the repair preview before applying it.</p>' ,async f=>{
             const file=f.get('file');const payload=file?.size?await filePayload(file):{text:f.get('text')};
@@ -1424,14 +1744,30 @@
         } else if (action === 'review-fact') {
           const fact = s.data.brain.facts.find(f => f.id === id);
           const source = s.data.brain.documents.find(d => d.id === fact.source_document_id);
-          const modal = dialog('Review a fact for grant writing', '<h3>' + esc(fact.display_name) + '</h3><p class="gf-note">Check the meaning, dates and source. Only approve what you can stand behind. A planned program is not an achieved outcome.</p>' + area('value', 'Fact to use', fact.value) + '<div class="gf-source"><strong>' + esc(fact.source_reference || 'Source not provided') + ' · ' + esc(fact.source_locator || '') + '</strong><p>' + esc(fact.source_quote || 'No document quote is attached. Use the full fact editor if this needs a document source.') + '</p></div>' + (fact.draft_blockers || []).map(r => '<p class="gf-note">' + esc(r) + '</p>').join('') + select('decision', 'What should happen to this fact?', [['later', 'Leave for later'], ['approve', 'Approve for grant writing'], ['planned', 'Approve as a plan / projection'], ['private', 'Keep internal only']], 'later') + (source && !source.external_use_allowed && source.sensitivity_level !== 'RESTRICTED' ? check('approve_source', 'I reviewed this source and approve it for grant use and attachments. The vault file stays private.') : '') + (fact.conflict_ids?.length ? check('resolve_conflict', 'I checked the conflicting facts and explained the resolution below.', fact.conflict_resolution?.resolved) : '') + area('notes', 'Review notes (optional unless resolving a conflict)', fact.notes) + check('reviewed', 'I checked this fact and its source.') + '<p>' + btn('advanced-fact', 'Open full fact editor', id) + '</p>', async values => {
+          // OA's suggested decision is the default (fix plan 3.2); a suggestion never approves anything by itself.
+          const waiting = s.data.fact_review?.queue?.find((x) => x.id === fact.id);
+          const suggestion = waiting && !waiting.conflict ? waiting.suggestion : null;
+          // A result can name its program and period here (fix plan 3.1).
+          const isResultFact = (s.data.program_check?.result_ids || []).includes(fact.id);
+          const linkFields = isResultFact ? select('program', 'Program that produced this result', programs(), fact.program_id || '') + '<div class="two">' + field('period_start', 'Period start (' + PERIOD_HINT + ')', fact.period_start || '') + field('period_end', 'Period end', fact.period_end || '') + '</div>' : '';
+          const modal = dialog('Review a fact for grant writing', '<h3>' + esc(fact.display_name) + '</h3><p class="gf-note">Check the meaning, dates and source. Only approve what you can stand behind. A planned program is not an achieved outcome.</p>' + area('value', 'Fact to use', fact.value) + linkFields + '<div class="gf-source"><strong>' + esc(fact.source_reference || 'Source not provided') + ' · ' + esc(fact.source_locator || '') + '</strong><p>' + esc(fact.source_quote || 'No document quote is attached. Use the full fact editor if this needs a document source.') + '</p></div>' + (fact.draft_blockers || []).map(r => '<p class="gf-note">' + esc(r) + '</p>').join('') + (suggestion ? '<p class="gf-queue-why"><strong class="gf-suggest">' + SUGGEST_MARK[suggestion.decision] + ' ' + esc(suggestion.label) + '</strong> ' + esc(suggestion.reason) + ' Change the choice below if it is not right.</p>' : '') + select('decision', 'What should happen to this fact?', [['later', 'Leave for later'], ['approve', 'Approve for grant writing'], ['planned', 'Approve as a plan / projection'], ['private', 'Keep internal only']], suggestion?.decision || 'later') + (source && !source.external_use_allowed && source.sensitivity_level !== 'RESTRICTED' ? check('approve_source', 'I reviewed this source and approve it for grant use and attachments. The vault file stays private.') : '') + (fact.conflict_ids?.length ? check('resolve_conflict', 'I checked the conflicting facts and explained the resolution below.', fact.conflict_resolution?.resolved) : '') + area('notes', 'Review notes (optional unless resolving a conflict)', fact.notes) + check('reviewed', 'I checked this fact and its source.') + '<p>' + btn('advanced-fact', 'Open full fact editor', id) + '</p>', async values => {
             const decision = values.get('decision');
-            if (decision === 'later') return;
+            if (decision === 'later') {
+              // Leaving the decision for later still keeps a program or period
+              // the owner just linked (fix plan 3.1).
+              const same = (a, b) => String(a || '') === String(b || '');
+              const link = isResultFact ? { program_id: values.get('program') || null, period_start: String(values.get('period_start') || '').trim(), period_end: String(values.get('period_end') || '').trim(), period_label: fact.period_label || '' } : null;
+              if (link && s.data.role === 'OWNER' && (!same(link.program_id, fact.program_id) || !same(link.period_start, fact.period_start) || !same(link.period_end, fact.period_end))) {
+                await mutate('link_results', { brain_revision: s.data.brain.revision, links: [{ id: fact.id, revision: fact.revision, ...link }] });
+                message('Program and period saved. The fact itself is still waiting for your decision.');
+              }
+              return;
+            }
             if (s.data.role !== 'OWNER') throw Error('An organization owner must approve facts for grant use. You can propose changes in the full fact editor.');
             if (!values.has('reviewed')) throw Error('Confirm that you checked this fact and its source.');
             const {draft_ready, draft_blockers, ...saved} = fact;
             const permit = decision === 'approve' || decision === 'planned';
-            await mutate('save_fact', { id, revision: fact.revision, brain_revision:s.data.brain.revision, approve_source: values.has('approve_source'), fact: {...saved, value:values.get('value'), verification_status:decision === 'private' ? 'INTERNAL_ONLY' : decision === 'planned' ? 'PROJECTED' : fact.source_document_id && fact.source_quote ? 'VERIFIED' : 'APPROVED', external_use_allowed:permit, grant_use_allowed:permit, internal_only:!permit, review_required:false, notes:values.get('notes'), resolve_conflict:values.has('resolve_conflict') } });
+            await mutate('save_fact', { id, revision: fact.revision, brain_revision:s.data.brain.revision, approve_source: values.has('approve_source'), fact: {...saved, value:values.get('value'), ...(isResultFact ? { program_id: values.get('program') || null, period_start: values.get('period_start'), period_end: values.get('period_end') } : {}), verification_status:decision === 'private' ? 'INTERNAL_ONLY' : decision === 'planned' ? 'PROJECTED' : fact.source_document_id && fact.source_quote ? 'VERIFIED' : 'APPROVED', external_use_allowed:permit, grant_use_allowed:permit, internal_only:!permit, review_required:false, notes:values.get('notes'), resolve_conflict:values.has('resolve_conflict') } });
             message('Your review is saved. The readiness label shows whether anything still needs attention.');
           });
           modal.querySelector('[data-action="advanced-fact"]').onclick = () => { modal.close(); perform('fact', id); };
@@ -1480,6 +1816,26 @@
           checkStrategy();
         } else if (action === "new") startApplication();
         else if (action === "standalone-new") standaloneApplication();
+        else if (action === "ai-policy") {
+          const p = s.data.brain.ai_policy || {};
+          dialog(
+            "Organization AI policy",
+            "<p>Set this once. OA applies it to every application and records each funder’s AI rules automatically.</p>" +
+              select("stance", "How AI may be used on applications", [
+                ["ALLOWED_UNLESS_PROHIBITED", "For preparation, editing and drafting, unless the funder prohibits it"],
+                ["REQUIRE_SOURCE_REVIEW", "Only after a person reviews each funder’s AI rules"],
+              ], p.stance || "ALLOWED_UNLESS_PROHIBITED") +
+              field("responsible_human", "Person responsible for AI use on applications", p.responsible_human || "") +
+              "<p class=\"gf-note\">OA always follows a funder’s disclosure rule and never drafts with AI when a funder prohibits it.</p>",
+            async (f) => {
+              await mutate("save_ai_policy", {
+                brain_revision: s.data.brain.revision,
+                policy: { stance: f.get("stance"), responsible_human: f.get("responsible_human") },
+              });
+              message("AI policy saved. It applies to every application.");
+            },
+          );
+        }
         else if (action === "voice")
           dialog(
             "Organization writing voice",
@@ -1518,6 +1874,11 @@
               ) +
               select("program", "Program", programs(), f.program_id) +
               "</div>" +
+              '<div class="two">' +
+              field("period_start", "Period start (" + PERIOD_HINT + ")", f.period_start || "") +
+              field("period_end", "Period end", f.period_end || "") +
+              "</div>" +
+              field("period_label", "Period label (optional, like Fall 2024 cohort)", f.period_label || "") +
               select(
                 "document",
                 "Source document",
@@ -1584,6 +1945,9 @@
                   value: v.get("value"),
                   verification_status: v.get("status"),
                   program_id: v.get("program") || null,
+                  period_start: v.get("period_start"),
+                  period_end: v.get("period_end"),
+                  period_label: v.get("period_label"),
                   source_document_id: v.get("document") || null,
                   source_reference: v.get("reference"),
                   source_locator: v.get("locator"),
@@ -1603,6 +1967,144 @@
               });
             },
           );
+        } else if (action === "decide-subject" || action === "name-history") {
+          const r = s.data.fact_review;
+          const g = action === "name-history" ? r?.legal_name : r?.conflicts.find((x) => x.subject === id);
+          if (!g) { message("This decision is no longer needed. The facts may have changed; the page has the latest.", true); return; }
+          const name = g.subject === "legal_name", h = r.name_history || {};
+          const roles = (v) => (name ? [["FORMER", "A former name"]] : []).concat([["PROPOSED", "Proposed, not in effect yet"], ["WRONG", "Wrong or outdated"]]);
+          const guess = (v) => (v.role === "FORMER" ? "FORMER" : v.role === "PROPOSED" ? "PROPOSED" : name ? "FORMER" : "WRONG");
+          const current = g.suggested_current || g.values.find((v) => v.role === "CURRENT" && name && h.current_legal_name && v.value === h.current_legal_name)?.key || "";
+          const key = (v) => String(v || "").toLowerCase().replace(/[.,;:'’"()]/g, "").replace(/\s+/g, " ").trim();
+          dialog(
+            name ? "Legal name: what is true now?" : g.label + ": which is right?",
+            '<p>Choose the current ' + esc(lowerLabel(g.label)) + ', then say what each other value is. Nothing is deleted; replaced facts keep their history.</p>' +
+              g.values.map((v) => '<fieldset class="gf-status-row"><legend>' + esc(v.value) + '</legend><label class="gf-check"><input type="radio" name="current" value="' + esc(v.key) + '"' + (v.key === current ? " checked" : "") + '>This is the current ' + esc(lowerLabel(g.label)) + "</label>" +
+                select("role:" + v.key, "If not, it is", roles(v), guess(v)) +
+                "<ul>" + v.facts.map((f) => '<li class="gf-meta">' + esc(f.display_name) + " · " + esc(statusWord(f)) + " · " + esc(factSource(f)) + (f.source_quote ? ": “" + esc(f.source_quote.slice(0, 220)) + "”" : "") + "</li>").join("") + "</ul></fieldset>").join("") +
+              (name ? field("current_new", g.values.length ? "Or type the current legal name if it is not listed" : "Current legal name", "") +
+                area("former_new", "Former legal names not listed above (one per line)", "") +
+                '<div class="two">' + field("effective_date", "Date the current name took effect", h.effective_date || "", "date") +
+                select("irs_accepted", "Has the IRS accepted the name change?", [["UNKNOWN", "Not sure"], ["YES", "Yes"], ["NO", "Not yet"]], h.irs_accepted || "UNKNOWN") + "</div>" +
+                field("irs_accepted_date", "Date the IRS accepted it (optional)", h.irs_accepted_date || "", "date") +
+                check("share_former", "Share former names in applications that ask for them", true) : "") +
+              area("notes", "Notes (optional)", ""),
+            async (v) => {
+              const typed = name ? String(v.get("current_new") || "").trim() : "";
+              const picked = g.values.find((x) => x.key === v.get("current"));
+              const chosen = typed || picked?.value;
+              if (!chosen) throw Error("Choose the current " + lowerLabel(g.label) + (name ? " or type it." : "."));
+              const chosenKey = typed ? key(typed) : picked.key;
+              const others = g.values.filter((x) => x.key !== chosenKey).map((x) => ({ value: x.value, role: v.get("role:" + x.key) }));
+              if (name) for (const line of String(v.get("former_new") || "").split(/\n+/).map((x) => x.trim()).filter(Boolean))
+                if (key(line) !== chosenKey && !others.some((o) => key(o.value) === key(line))) others.push({ value: line, role: "FORMER" });
+              await mutate("resolve_fact_subject", {
+                brain_revision: s.data.brain.revision, subject: g.subject, facts: g.values.flatMap((x) => x.facts.map((f) => ({ id: f.id, revision: f.revision }))),
+                current: chosen, others, notes: v.get("notes"), share_former: name ? v.has("share_former") : undefined,
+                name_change: name ? { effective_date: v.get("effective_date") || null, irs_accepted: v.get("irs_accepted"), irs_accepted_date: v.get("irs_accepted_date") || null } : undefined,
+              });
+              message(g.label + " saved. " + (name ? "The Portal Profile and drafts now use the current legal name, with former names where a form asks." : "The other values are kept in history."));
+            },
+          );
+        } else if (action === "bulk-review") {
+          const r = s.data.fact_review, facts = new Map(s.data.brain.facts.map((f) => [f.id, f]));
+          const items = (r?.queue || []).filter((x) => !x.conflict && facts.has(x.id)).slice(0, 60);
+          if (!items.length) { message("Nothing is waiting for a bulk decision. Facts in a decision card are decided there."); return; }
+          const docs = new Map(s.data.brain.documents.map((d) => [d.id, d]));
+          const sources = [...new Set(items.map((x) => facts.get(x.id).source_document_id).filter(Boolean))].map((id) => docs.get(id))
+            .filter((d) => d && !d.external_use_allowed && d.sensitivity_level !== "RESTRICTED" && d.extraction_status === "COMPLETE" && d.status === "AVAILABLE");
+          const decisionRows = [["approve", "Approve for grant writing"], ["planned", "Approve as a plan"], ["private", "Keep internal only"]];
+          const modal = dialog(
+            "Review in bulk",
+            '<p>Check each fact against its source on the right, then approve the ones you can stand behind. Facts marked ✓ are ready pending your OK and are selected for you. Nothing is approved until you save.</p>' +
+              '<div class="gf-bulk"><div class="gf-bulk-list">' +
+              items.map((x) => {
+                const f = facts.get(x.id), pre = x.suggestion?.decision === "approve";
+                return '<div class="gf-bulk-row" data-fact="' + esc(f.id) + '"><label class="gf-check"><input type="checkbox" name="pick:' + esc(f.id) + '"' + (pre ? " checked" : "") + ">" + esc(f.display_name) + "</label>" +
+                  "<p>" + esc(String(f.value || "").slice(0, 400)) + '</p><p class="gf-meta">' + esc(x.reason) + (x.suggestion ? " " + SUGGEST_MARK[x.suggestion.decision] + " " + esc(x.suggestion.label) : "") + "</p>" +
+                  '<div class="gf-bulk-controls">' + select("decision:" + f.id, "Decision", decisionRows, x.suggestion?.decision || "approve") +
+                  '<button type="button" class="btn btn-ghost btn-sm" data-source="' + esc(f.id) + '">Show source</button></div></div>';
+              }).join("") +
+              '</div><aside class="gf-bulk-source" aria-live="polite" aria-label="Source preview"><p class="gf-note">Choose Show source to see where a fact came from.</p></aside></div>' +
+              (sources.length ? '<p><strong>Sources not yet approved for grant use</strong></p>' + sources.map((d) => check("approve_source:" + d.id, "I reviewed “" + d.title + "” and approve it for grant use. The file stays private.")).join("") : "") +
+              (r.queue.length > items.length ? '<p class="gf-note">Showing ' + items.length + " of " + r.queue.length + " waiting facts. Facts in a decision card are decided there.</p>" : "") +
+              check("reviewed", "I checked these facts against their sources."),
+            async (v) => {
+              const decisions = items.filter((x) => v.has("pick:" + x.id)).map((x) => ({ id: x.id, revision: facts.get(x.id).revision, decision: v.get("decision:" + x.id) }));
+              if (!decisions.length) throw Error("Select at least one fact.");
+              if (!v.has("reviewed")) throw Error("Confirm that you checked these facts against their sources.");
+              // A source is approved only together with a fact from it that is being approved.
+              const used = new Set(decisions.filter((d) => d.decision !== "private").map((d) => facts.get(d.id).source_document_id));
+              await mutate("bulk_review", { brain_revision: s.data.brain.revision, decisions, approve_sources: sources.filter((d) => used.has(d.id) && v.has("approve_source:" + d.id)).map((d) => d.id), reviewed: true });
+              const n = decisions.length;
+              message("Saved " + n + " decision" + (n === 1 ? "" : "s") + ". The readiness labels show anything that still needs attention.");
+            },
+          );
+          modal.classList.add("gf-dialog-wide");
+          const pane = modal.querySelector(".gf-bulk-source");
+          const show = async (factId) => {
+            const f = facts.get(factId);
+            modal.querySelectorAll(".gf-bulk-row").forEach((row) => row.classList.toggle("is-current", row.dataset.fact === factId));
+            const head = "<h4>" + esc(f.display_name) + '</h4><p class="gf-meta">' + esc([docs.get(f.source_document_id)?.title || f.source_reference || "No source", f.source_locator].filter(Boolean).join(" · ")) + "</p>";
+            pane.innerHTML = head + (f.source_quote ? "<blockquote>" + esc(f.source_quote) + "</blockquote>" : '<p class="gf-note">No exact excerpt is attached to this fact.</p>');
+            if (!f.source_document_id) return;
+            try {
+              s.sourceCache = s.sourceCache || {};
+              const doc = s.sourceCache[f.source_document_id] || (s.sourceCache[f.source_document_id] = await api("document", { id: f.source_document_id }));
+              const block = (doc.blocks || []).find((b) => b.locator === f.source_locator) || (doc.blocks || []).find((b) => f.source_quote && b.text.includes(f.source_quote));
+              if (!block || !pane.isConnected) return;
+              const text = block.text, at = f.source_quote ? text.indexOf(f.source_quote) : -1;
+              const start = Math.max(0, (at < 0 ? 0 : at) - 600), end = Math.min(text.length, (at < 0 ? 0 : at + f.source_quote.length) + 600);
+              const body = at < 0 ? esc(text.slice(start, end)) : esc(text.slice(start, at)) + "<mark>" + esc(f.source_quote) + "</mark>" + esc(text.slice(at + f.source_quote.length, end));
+              pane.innerHTML = head + '<p class="gf-meta">The excerpt in its place in the document:</p><div class="gf-bulk-text">' + (start ? "… " : "") + body + (end < text.length ? " …" : "") + "</div>";
+            } catch (e) {
+              pane.insertAdjacentHTML("beforeend", '<p class="gf-note">The full document could not be opened here: ' + esc(e.message) + "</p>");
+            }
+          };
+          modal.querySelectorAll("[data-source]").forEach((b) => (b.onclick = () => show(b.dataset.source)));
+          show(items[0].id);
+        } else if (action === "program-status") {
+          const c = s.data.program_check;
+          if (!c?.programs?.length) { message("Add a program first. Then OA can ask which ones run today."); return; }
+          dialog(
+            "Program status",
+            '<p>Which of these programs run today, and which ran in the past with results? Drafts describe a planned program only as a plan, a pilot as a pilot, and a completed program as track record, in the past tense.</p>' +
+              c.programs.map((p) => '<fieldset class="gf-status-row"><legend>' + esc(p.name) + "</legend>" + select("status:" + p.id, "Status", programStatusOptions, p.status) + '<p class="gf-meta">' + esc(resultsLine(p)) + (p.confirmed ? "" : " · not checked yet") + "</p></fieldset>").join("") +
+              (c.unlinked_results ? '<p class="gf-note">' + c.unlinked_results + " result" + (c.unlinked_results === 1 ? " is" : "s are") + " not linked to a program yet. After saving, use Link results so OA knows which program produced each one and when.</p>" : ""),
+            async (v) => {
+              await mutate("confirm_program_statuses", { brain_revision: s.data.brain.revision, programs: c.programs.map((p) => ({ id: p.id, revision: p.revision, status: v.get("status:" + p.id) })) });
+              try { localStorage.removeItem("gf-program-check:" + s.orgId); } catch {}
+              message("Program status saved." + (s.data.program_check?.unlinked_results ? " Next, link results to the programs that produced them: Programs, then Link results to programs." : ""));
+            },
+          );
+        } else if (action === "program-status-later") {
+          try { localStorage.setItem("gf-program-check:" + s.orgId, "later"); } catch {}
+          render();
+          message("OK. You can check program status any time from the Programs tab.");
+        } else if (action === "link-results") {
+          const ids = new Set(s.data.program_check?.result_ids || []);
+          const facts = s.data.brain.facts.filter((f) => ids.has(f.id)).sort((a, b) => (a.program_id ? 1 : 0) - (b.program_id ? 1 : 0) || (periodText(a) ? 1 : 0) - (periodText(b) ? 1 : 0) || String(a.display_name).localeCompare(String(b.display_name)));
+          if (!facts.length) { message("No results to link yet. OA finds results in the documents you read into Truth Review."); return; }
+          const shown = facts.slice(0, 80);
+          const choices = [["", "Not linked to a program"], ...s.data.brain.programs.map((p) => [p.id, p.name + " (" + programStatus(p.status) + ")"])];
+          dialog(
+            "Link results to programs and periods",
+            '<p>For each result, choose the program that produced it and the period it covers. Approval, wording and sources stay as they are.</p><p class="gf-note">A period can be a year, a month or a date: ' + PERIOD_HINT + '. Add a label such as “Fall 2024 cohort” if that is how you describe it.</p>' +
+              shown.map((f) => '<fieldset class="gf-link-row"><legend>' + esc(f.display_name) + "</legend><p>" + esc(String(f.value || "").slice(0, 280)) + '</p><p class="gf-meta">' + esc(label(f.verification_status)) + " · " + esc(f.source_reference || "No source") + "</p>" +
+                select("program:" + f.id, "Program", choices, f.program_id || "") + '<div class="two">' + field("start:" + f.id, "Period start", f.period_start || "") + field("end:" + f.id, "Period end", f.period_end || "") + "</div>" +
+                field("label:" + f.id, "Period label (optional)", f.period_label || "") + "</fieldset>").join("") +
+              (facts.length > shown.length ? '<p class="gf-note">Showing the first ' + shown.length + " of " + facts.length + ". Save, then open this again for the rest.</p>" : ""),
+            async (v) => {
+              const same = (a, b) => String(a || "") === String(b || "");
+              const links = shown
+                .map((f) => ({ f, l: { id: f.id, revision: f.revision, program_id: v.get("program:" + f.id) || null, period_start: v.get("start:" + f.id).trim(), period_end: v.get("end:" + f.id).trim(), period_label: v.get("label:" + f.id).trim() } }))
+                .filter(({ f, l }) => !same(l.program_id, f.program_id) || !same(l.period_start, f.period_start) || !same(l.period_end, f.period_end) || !same(l.period_label, f.period_label))
+                .map(({ l }) => l);
+              if (!links.length) return;
+              await mutate("link_results", { brain_revision: s.data.brain.revision, links });
+              message("Linked " + links.length + " result" + (links.length === 1 ? "" : "s") + ". Drafts now attribute each one to its program and period.");
+            },
+          );
         } else if (action === "program") {
           const p = s.data.brain.programs.find((p) => p.id === id) || {};
           dialog(
@@ -1612,15 +2114,8 @@
               select(
                 "status",
                 "Operating status",
-                [
-                  "PLANNING",
-                  "PRE_LAUNCH",
-                  "ACTIVE",
-                  "PAUSED",
-                  "COMPLETED",
-                  "DISCONTINUED",
-                ],
-                p.status,
+                programStatusOptions,
+                p.status || "PLANNING",
               ) +
               field(
                 "start",
@@ -1885,6 +2380,7 @@
           dialog(
             "Application details & strategy",
             field("funder", "Funder", a.funder_name) +
+              field("funder_ein", "Funder EIN (optional; finds its IRS giving history)", a.funder_ein) +
               field("title", "Grant name", a.grant_program_name) +
               field("cycle", "Application cycle", a.application_cycle) +
               field(
@@ -1952,6 +2448,7 @@
               await mutate("save_application", {
                 application: {
                   funder_name: f.get("funder"),
+                  funder_ein: f.get("funder_ein") || null,
                   grant_program_name: f.get("title"),
                   application_cycle: f.get("cycle"),
                   deadline: f.get("deadline"),
@@ -2049,7 +2546,9 @@
         else if (action === "strategy") {
           const r = await api("strategy", { application_id: s.app.id, revision: s.app.revision });
           s.strategyJob = r.job;
-          render();
+          // OA may have suggested the program and recorded the funder's AI rules.
+          if (r.app) await refresh();
+          else render();
           if (["QUEUED", "RUNNING"].includes(r.job?.status)) {
             message(r.created ? "Strategy generation started. This usually takes a minute or two." : "Strategy generation is already running for this application.");
             watchStrategy();
@@ -2243,6 +2742,8 @@
       } finally {
         s.busy = false;
         if (button?.isConnected) button.disabled = false;
+        const focus=button?.dataset?.focus;
+        if(focus)document.querySelector('#gf-dialog [name="'+focus+'"]')?.focus();
       }
     }
     function startApplication() {
@@ -2276,13 +2777,15 @@
       d.querySelector('[data-action="entry-back"]').onclick=()=>{d.close();startApplication();};
       d.querySelector('[type="submit"]').textContent='Save and open workspace';
     }
-    async function openPipeline(itemId, draft=false) {
+    // note: the pipeline card's readiness in words (fix plan 4.1), so the
+    // workspace opens with the same state the card showed.
+    async function openPipeline(itemId, draft=false, note='') {
       message('Finding the public application and its questions…');
       s.app=await api('import_pipeline',{pipeline_item_id:itemId});
       s.strategyJob=null;s.strategyWatch++;
       s.tab='applications';s.appTab='questions';s.unsaved={};await refresh();
       if(draft&&s.app.questions.length&&!s.app.answers.some(a=>a.draft_text?.trim()))await prepareFirstDraft();
-      else message(!s.app.questions.length?'Application workspace opened. Review the source result, then correct its link or upload the complete application.':'Application workspace opened. Your saved answers are preserved.');
+      else message((note?'From Capture Pipeline: '+note+'. ':'')+(!s.app.questions.length?'Application workspace opened. Paste the questions, upload the application, or choose Draft now in the readiness panel.':'Application workspace opened. Your saved answers are preserved.'));
     }
     async function pipelinePicker() {
       let items=[],pageOffset=0,request=0,loading=false;
@@ -2326,7 +2829,6 @@
       try {
       const preparationWarnings=[];
       if(Object.keys(s.unsaved).some(id=>s.unsaved[id]!==s.app.answers.find(a=>a.question_id===id)?.draft_text))throw Error('Save your edited answers before preparing the rest of the draft.');
-      if(s.app.content.reconciliation_preview)throw Error('Review the pending source repair preview before preparing further answers.');
       s.app=await api('prepare_first_draft',{application_id:s.app.id,revision:s.app.revision,source_warning:preparationWarnings.join(' ')});
       if(!s.app.content.funder_history){
         message('Looking for the funder’s past awards and grantees…');
@@ -2355,6 +2857,21 @@
         if(s.firstDraftProgress){s.firstDraftProgress=null;render();}
       }
     }
+    // A screenshot scaled to at most 1,800 pixels on its longest side, as
+    // JPEG, so several fit in one request (fix plan 1.4).
+    async function shrinkImage(file) {
+      if (!/^image\/(png|jpeg|webp|gif)$/.test(file.type)) throw Error(file.name + ' is not a PNG, JPEG, WebP or GIF image.');
+      const url = URL.createObjectURL(file);
+      try {
+        const img = await new Promise((ok, bad) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => bad(Error(file.name + ' could not be opened as an image.')); i.src = url; });
+        const scale = Math.min(1, 1800 / Math.max(img.naturalWidth, img.naturalHeight));
+        const c = document.createElement('canvas');
+        c.width = Math.round(img.naturalWidth * scale); c.height = Math.round(img.naturalHeight * scale);
+        const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
+        const data = c.toDataURL('image/jpeg', 0.88);
+        return { name: file.name, media_type: 'image/jpeg', base64: data.slice(data.indexOf(',') + 1) };
+      } finally { URL.revokeObjectURL(url); }
+    }
     async function filePayload(file) {
       if (file.size > 3145728) throw Error("File exceeds 3 MB.");
       const bytes = new Uint8Array(await file.arrayBuffer());
@@ -2373,7 +2890,7 @@
       setTimeout(() => URL.revokeObjectURL(url), 1500);
     }
     refresh().then(async()=>{
-      if(launchOptions.pipelineItemId){s.busy=true;try{await openPipeline(launchOptions.pipelineItemId,launchOptions.prepareDraft===true);}finally{s.busy=false;}}
+      if(launchOptions.pipelineItemId){s.busy=true;try{await openPipeline(launchOptions.pipelineItemId,launchOptions.prepareDraft===true,String(launchOptions.readiness||'').slice(0,300));}finally{s.busy=false;}}
     }).catch((e) => {
       if(s.data){s.firstDraftProgress=null;render();message(e.message,true);return;}
       main.innerHTML =

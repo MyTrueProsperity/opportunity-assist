@@ -15,6 +15,8 @@ const First = require("./first-draft");
 const Guidance = require("./writing-guidance");
 const History = require("./funder-history");
 const Conditions=require("./ai-conditions"),Feedback=require("./reviewer-register");
+const Readiness=require("./readiness"),Standard=require("./standard-questions"),Portals=require("./portals"),Intake=require("./question-intake");
+const Giving=require("./funder-giving"),Amount=require("./request-amount"),Profile=require("./portal-profile"),Core=require("./core-proposal"),Programs=require("./program-status"),Review=require("./fact-review"),Health=require("../../../assets/pipeline-health"),Templates=require("./question-templates");
 const Requirements=require("./requirements"), Project=require("./project-model"), Proposal=require("./proposal-review"), Attachment=require("./attachment-review"), Eligibility=require("./eligibility");
 const { researchRules } = R;
 const { exportPackage } = require("./export");
@@ -42,6 +44,7 @@ const DOCUMENT_TYPES = [
   "IMPACT_REPORT",
   "OUTCOME_REPORT",
   "GRANT_APPLICATION",
+  "FUNDER_PAGE",
   "GRANT_REPORT",
   "LETTER_OF_SUPPORT",
   "MOU",
@@ -201,13 +204,56 @@ function validationFeedback(rejection) {
     problems: problems.map((p) => ({ section: p.section || null, text: String(p.text || "").slice(0, 160), reason: String(p.reason || "").slice(0, 200) })),
   };
 }
-function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
+function service(repo, ai, { dispatch = null, applicationFetch = null, givingLoader = null } = {}) {
+  // OA's suggestions for the program and request amount (fix plan 1.3). Each
+  // is labeled PROPOSED until a person accepts or changes it. givingLoader
+  // reads IRS filing totals from ProPublica's public API; without it (tests,
+  // local previews) no lookup is made.
+  async function suggest(app, brain) {
+    let changed = false;
+    if (!app.content.primary_program_id) {
+      const pick = First.chooseProgram(brain, app);
+      if (pick) {
+        app.content.primary_program_id = pick.id;
+        app.content.program_selection = { status: "PROPOSED", reason: pick.reason, supporting: pick.supporting || [], runner_up: pick.runner_up || null, prepared_at: C.now(), requires_review: true };
+        if (!(app.content.secondary_program_ids || []).length && pick.supporting?.length) app.content.secondary_program_ids = pick.supporting.map((p) => p.id);
+        changed = true;
+      }
+    }
+    if (app.content.request_amount == null || app.content.request_amount === "") {
+      if (!app.content.funder_giving && givingLoader && (app.content.funder_ein || app.content.funder_name)) {
+        app.content.funder_giving = await Giving.lookup({ ein: app.content.funder_ein, name: app.content.funder_name }, givingLoader());
+        changed = true;
+      }
+      // Only a real suggestion is saved; "not enough award data yet" is shown
+      // live in the readiness panel, so it never changes the application.
+      const rec = Amount.recommend(app);
+      if (rec.amount) {
+        app.content.amount_selection = { ...rec, status: "PROPOSED", prepared_at: C.now() };
+        app.content.request_amount = rec.amount;
+        changed = true;
+      }
+    }
+    return changed;
+  }
+  // Recompute an amount OA suggested (never one a person set) after new giving data.
+  async function refreshAmount(app, brain) {
+    const sel = app.content.amount_selection;
+    if (sel?.status === "PROPOSED" && Number(app.content.request_amount) === sel.amount) app.content.request_amount = null;
+    if (app.content.request_amount == null || app.content.request_amount === "") await suggest(app, brain);
+  }
   const call = (ctx, task, data, meta) =>
     repo.run(ctx, task, async () => {
       const r = await ai.call(task, data);
       if (meta) Object.assign(meta, { model: r.model || null, usage: r.usage || {} });
       return r;
     });
+  // The workspace's Core Proposal record, or null (fix plan 2.1).
+  async function coreProposal(ctx){
+    if(typeof repo.listApps!=='function')return null;
+    const row=(await repo.listApps(ctx,{includeCore:true})).find(a=>a.kind===Core.KIND&&!a.deleted_at);
+    return row?repo.app(ctx,row.id):null;
+  }
   async function existingApplication(ctx,appId){
     try{const app=await repo.app(ctx,appId);if(app.content.deleted_at)C.fail('This application is in Deleted applications. Restore it there before continuing.',409);return app;}
     catch(e){if(e.status===404)return null;throw e;}
@@ -224,7 +270,7 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
   }
   async function importSource(ctx,brain,app,found,selection=null){
     const previous=app.content.application_import||{};
-    const receipt={status:found.status,failure_code:found.failure_code||null,url:found.url,sha256:found.sha256||null,imported_at:C.now(),attempts:found.attempts,warnings:[...found.warnings],review_required:true};
+    const receipt={status:found.status,failure_code:found.failure_code||null,portal:found.portal||null,url:found.url,sha256:found.sha256||null,imported_at:C.now(),attempts:found.attempts,warnings:[...found.warnings],review_required:true};
     const hasWork=!!(app.content.source_document_id||app.questions.length||app.answers.length);
     let candidate=null;
     if(found.status==='PUBLIC_APPLICATION_FOUND'){
@@ -247,6 +293,7 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
         }
         if(candidate.content.source_document_id&&candidate.content.source_document_id!==source.id)candidate.content.original_source_document_ids=[...new Set([...(candidate.content.original_source_document_ids||[]),candidate.content.source_document_id])];
         candidate.content.source_document_id=source.id;
+        Standard.release(candidate);
         if(!candidate.questions.length&&!candidate.answers.length)prepareParsed(candidate,parsed,brain);
         else candidate.content.reconciliation_preview=Requirements.preview(candidate,parsed,await G.load(repo,ctx,brain,candidate),brain);
         candidate.content.parser_reviewed=false;candidate.content.requirements_review=null;
@@ -270,17 +317,43 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
       const d=Import.diagnosis(receipt);
       app.content.inputs=[...(app.content.inputs||[]).filter(i=>i.origin!=='APPLICATION_IMPORT'),{id:C.randomUUID(),origin:'APPLICATION_IMPORT',status:'OPEN',prompt:receipt.warnings[0],reason:d.title}];
     }
+    if(!candidate)brain=await keepFunderPage(ctx,brain,app,found.overview);
     return {brain,accepted:!!candidate};
+  }
+  // A public copy of the funder's page, read during import, kept as a funder
+  // document (never mined for organization facts). It feeds the AI-policy
+  // scan, the giving-practice check and the funder reading.
+  async function keepFunderPage(ctx,brain,app,page){
+    if(!page?.text||!page.url)return brain;
+    const body='SOURCE: '+page.url+'\nCOPIED: '+C.now().slice(0,10)+(page.title?'\nTITLE: '+page.title:'')+'\n\n'+page.text;
+    const sha=C.hash(page.text),old=brain.documents.find(d=>d.id===app.content.funder_page_document_id);
+    if(old&&old.funder_page_sha256===sha)return brain;
+    try{
+      const doc=await upload(ctx,brain,{filename:'funder-page.txt',title:(app.content.funder_name||app.content.grant_program_name||'Funder')+' funder page (public copy)',document_type:'FUNDER_PAGE',base64:Buffer.from(body.slice(0,2_900_000),'utf8').toString('base64')},
+        {sensitivity_level:'PUBLIC',source_url:page.url,funder_page_sha256:sha});
+      brain=await repo.brain(ctx);
+      if(doc.extraction_status==='COMPLETE')app.content.funder_page_document_id=doc.id;
+    }catch(e){if(process.env.GF_DEBUG)console.error('keepFunderPage',e);}
+    return brain;
   }
   async function draftQuestion(ctx,brain,app,q,existing,preliminary=false) {
         const reading = await G.load(repo,ctx,brain,app);
         const selected = W.select(q,brain,app);
         const evidence = selected.evidence;
+        const core = Core.isCore(app);
+        // A funder answer starts from the matching current Core Proposal
+        // section (fix plan 2.1); its evidence joins the selection so every
+        // reused claim stays citable.
+        const coreSection = core ? null : Core.match(q, await coreProposal(ctx), brain, app);
+        if (coreSection) {
+          const allowed = new Map(C.authorizedFacts(brain, app.id).map((f) => [f.id, f]));
+          for (const id of coreSection.evidence_ids) if (allowed.has(id) && !evidence.some((f) => f.id === id) && evidence.length < 24) evidence.push(allowed.get(id));
+        }
         const questionPlan = W.plan(q,selected,app);
         const writingGuidance=await Guidance.load(repo,ctx,brain,app,reading,q);
         let generatedByAI=false;
         let result = preliminary ? First.direct(q,brain,app) : null;
-        if (!result && preliminary && (q.question_type !== "NARRATIVE" || First.requiresDecision(q) || !app.content.primary_program_id))
+        if (!result && preliminary && !core && (q.question_type !== "NARRATIVE" || First.requiresDecision(q) || !app.content.primary_program_id))
           result={status:"NEEDS_USER_INPUT",answer:"",evidence_ids:[],warnings:[],missing_information:[First.needsInput(q,app)]};
         if (!result && !evidence.length)
           result = {
@@ -294,14 +367,15 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
             warnings: [],
           };
         else if (!result){
-          Conditions.gate(app,brain,reading);generatedByAI=true;
+          // The Core Proposal answers no funder, so no funder AI rules govern it.
+          if(!core){Conditions.gate(app,brain,reading);Conditions.record(app,brain,reading);}generatedByAI=true;
           result = await call(ctx, "write", {
             question: q,
-            evidence,
+            evidence: Programs.annotate(evidence, brain),
             claim_rules: researchRules(brain, evidence),
             methodology_rules: METHODOLOGY.rules,
             writing_guidance: writingGuidance,
-            ai_conditions:Conditions.context(app,brain),
+            ai_conditions:Conditions.context(app,brain,reading),
             revision_workflow:Feedback.context(app,brain),
             organization_framework: strategyFramework(brain.framework,[app.content.primary_program_id,...(app.content.secondary_program_ids||[])]),
             strategy: app.content.strategy,
@@ -313,6 +387,8 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
             project_model: Project.context(app.content.project_model,brain),
             proposal_context: Proposal.context(app,q.id),
             funder_history: History.context(app.content.funder_history),
+            core_proposal_section: coreSection ? { title: coreSection.title, length: coreSection.length, text: coreSection.text, evidence_ids: coreSection.evidence_ids, reviewed_by_person: coreSection.reviewed } : undefined,
+            core_proposal: core ? { section: q.question_category, length: q.core_length, instruction: "Write this reusable Core Proposal section for no particular funder. Use only the supplied evidence; describe planned work as planned." } : undefined,
           });
         }
         checkEvidenceIds(result.evidence_ids, !generatedByAI&&result.method==="APPROVED_FIELD_COPY" ? C.authorizedFacts(brain,app.id) : evidence);
@@ -328,11 +404,13 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
           generation_version: (existing?.generation_version || 0) + 1,
           generated_at: C.now(),
           ...(preliminary?{first_draft_signature:First.signature(q,brain,app),first_draft:true,draft_method:result.method||"GROUNDED_NARRATIVE"}:{}),
-          warnings: [...result.warnings,...reading.warnings,...writingReview.issues.map(i=>i.message)],
+          warnings: [...result.warnings,...(core?[]:reading.warnings),...writingReview.issues.map(i=>i.message),...(coreSection&&generatedByAI?['Started from the Core Proposal section “'+coreSection.title+'” ('+coreSection.length+')'+(coreSection.reviewed?'':', which no one has reviewed yet')+'. Check that it fits this funder.']:[])],
           writing_review: writingReview,
           ai_generated:generatedByAI&&!!result.answer,
           guidance_trace:Guidance.assess(writingGuidance,app,brain,q,result.answer||"",result.guidance_assessments||[]),
           writing_plan: {version:W.VERSION,purpose:questionPlan.purpose,evidence_selection:selected.selection,grant_input_hash:reading.input_hash},
+          ...(core ? { core_signature: Core.signature(q, brain, app) } : {}),
+          ...(coreSection ? { core_section: { key: coreSection.key, length: coreSection.length, question_id: coreSection.question_id } } : {}),
           counts: C.limits.counts(result.answer),
           audit: null,
         };
@@ -381,7 +459,7 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
     // Strategy gets the authorized organization facts plus a bounded,
     // relevance-ranked selection of authorized research (see
     // strategy-evidence.js), never the whole research library.
-    return SE.strategyRequest(brain, app, facts, {
+    return SE.strategyRequest(brain, app, Programs.annotate(facts, brain), {
       application,
       questions: app.questions,
       program: brain.programs.find((p) => p.id === app.content.primary_program_id),
@@ -390,7 +468,7 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
       funder_reading: reading,
       writing_voice: brain.voice,
       writing_guidance: await Guidance.load(repo,ctx,brain,app,reading),
-      ai_conditions:Conditions.context(app,brain),
+      ai_conditions:Conditions.context(app,brain,reading),
       revision_workflow:Feedback.context(app,brain),
       funder_history: History.context(app.content.funder_history),
       project_model: Project.context(app.content.project_model,brain),
@@ -508,7 +586,8 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
       return await fail("FAILED", e.status && e.status < 500 ? e.message : "Strategy generation failed. Nothing was saved; generate again.");
     }
   }
-  async function upload(ctx, brain, body) {
+  // internal: fields set by the service itself (never from a request body).
+  async function upload(ctx, brain, body, internal = {}) {
     const filename = C.str(body.filename, 200).replace(/[^a-zA-Z0-9_.-]/g, "_");
     const encoded = C.str(body.base64, MAX_BYTES * 1.4);
     if (!/^[A-Za-z0-9+/]*={0,2}$/.test(encoded))
@@ -537,6 +616,7 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
       uploaded_by: ctx.user_id,
       uploaded_at: C.now(),
       blocks: [],
+      ...internal,
     };
     await repo.storage(content.storage_path, {
       method: "POST",
@@ -569,15 +649,15 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
     const selected = {evidence,purpose:W.kind(q),selection:evidence.map(f=>({id:f.id,scope:!f.program_id?"ORGANIZATION":programs.has(f.program_id)?"SELECTED_PROGRAM":"RELATED_PROGRAM_HISTORY"}))};
     const questionPlan = W.plan(q,selected,app);
     const writingGuidance=await Guidance.load(repo,ctx,brain,app,reading,q);
-    Conditions.gate(app,brain,reading,"AUDIT");
+    Conditions.gate(app,brain,reading,"AUDIT");Conditions.record(app,brain,reading);
     const result = await call(ctx, "audit", {
       question: q,
       answer: a.draft_text,
-      evidence,
+      evidence: Programs.annotate(evidence, brain),
       claim_rules: researchRules(brain, evidence),
       methodology_rules: METHODOLOGY.rules,
       writing_guidance: writingGuidance,
-      ai_conditions:Conditions.context(app,brain),
+      ai_conditions:Conditions.context(app,brain,reading),
       revision_workflow:Feedback.context(app,brain),
       commitment_review: a.commitment_review || null,
       funder_reading: G.forQuestion(reading,q),
@@ -680,6 +760,7 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
       // Bootstrap needs only a research summary, not every record.
       if (action === "bootstrap") {
         const brain = await repo.brain(ctx, { research: false });
+        const applications = await repo.listApps(ctx);
         return {
           role: ctx.role,
           org_id: ctx.org_id,
@@ -688,9 +769,12 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
           ],
           brain: repo.publicBrain(brain, ctx),
           methodology: METHODOLOGY,
-          applications: await repo.listApps(ctx),
+          applications,
           ai_enabled: ai.enabled,
           document_types: DOCUMENT_TYPES,
+          portal_profile: Profile.build(brain),
+          program_check: Programs.check(brain),
+          fact_review: Review.build(brain, applications),
         };
       }
       if (["search_profile_preview","search_profile_transfer"].includes(action)) {
@@ -716,6 +800,96 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
       }
       let brain = await repo.brain(ctx);
       if (action === "seed") return seed(repo, ctx, brain, body.pack);
+      // Funding Radar's organization profile reuses approved facts for the
+      // eligibility items fit scores check (fix plan 4.2): 501(c)(3) status,
+      // public charity status, UEI and SAM. Read only; the person confirms.
+      // Fix plan 4.1: a readiness badge for each Capture Pipeline card from
+      // what Grant Factory knows: application link, login portal, questions
+      // loaded, and a giving-practice warning from the funder's own pages.
+      if (action === "pipeline_readiness") {
+        const [links, apps, questions] = await Promise.all([repo.pipelineLinks(ctx), repo.listApps(ctx), repo.questionRows(ctx)]);
+        const opps = new Map(links.opps.map((o) => [o.id, o])), programs = new Map(links.programs.map((p) => [p.id, p]));
+        const area = Profile.build(brain).fields.find((f) => f.id === "service_area");
+        const items = {};
+        let read = 0;
+        for (const item of links.items) {
+          const app = apps.find((a) => !a.deleted_at && (a.pipeline_item_id === item.id || (item.opportunity_id && a.opportunity_id === item.opportunity_id)));
+          const opp = opps.get(item.opportunity_id) || {}, program = programs.get(opp.funding_program_id) || {};
+          const imp = app?.application_import || null, own = app ? questions.filter((q) => q.application_id === app.id) : [];
+          const portal = imp?.portal?.name || [program.application_url, opp.source_url, program.source_url].filter(Boolean).map((u) => Portals.detect(u)).find(Boolean)?.name || null;
+          const link = program.application_url || imp?.status === "PUBLIC_APPLICATION_FOUND" || app?.source_document_id ? "FOUND" : portal ? "PORTAL" : "NONE";
+          let practice = null;
+          for (const docId of [app?.funder_page_document_id, app?.source_document_id].filter(Boolean)) {
+            if (practice || area?.status !== "FILLED" || read >= 25) break;
+            read++;
+            try {
+              const doc = await repo.document(ctx, docId);
+              const p = Health.practice((doc.blocks || []).map((b) => ({ text: b.text, source: [doc.title, b.locator].filter(Boolean).join(" · ") })), { service_areas: area.value });
+              if (p && p.outside) practice = p;
+            } catch {}
+          }
+          items[item.id] = { application_id: app?.id || null, link, portal, questions: own.filter((q) => !q.standard_set && !q.template_id).length,
+            template_questions: own.filter((q) => q.template_id && !q.standard_set).length, standard_questions: own.filter((q) => q.standard_set).length,
+            updated_at: app?.updated_at || null, practice };
+        }
+        return { items };
+      }
+      // Fix plan 1.4: read screenshots of a portal form into text the person
+      // checks before loading. Nothing is saved here.
+      if (action === "transcribe_screenshots") {
+        const images = Array.isArray(body.images) ? body.images : [];
+        if (!images.length) C.fail("Choose at least one screenshot.");
+        // A few at a time keeps each reading inside the function's time limit;
+        // the page sends larger sets in pairs.
+        if (images.length > 4) C.fail("Read at most four screenshots at a time.");
+        let total = 0;
+        const clean = images.map((img, i) => {
+          const media_type = String(img?.media_type || "");
+          if (!["image/png", "image/jpeg", "image/webp", "image/gif"].includes(media_type)) C.fail("Screenshots must be PNG, JPEG, WebP or GIF images.");
+          const base64 = C.str(String(img.base64 || ""), 5_000_000);
+          if (!/^[A-Za-z0-9+/]+={0,2}$/.test(base64)) C.fail("Screenshot " + (i + 1) + " could not be read.");
+          const bytes = Math.floor(base64.length * 3 / 4);
+          if (bytes > 3_500_000) C.fail("Screenshot " + (i + 1) + " is larger than 3.5 MB. Take a smaller screenshot or crop it.");
+          total += bytes;
+          return { media_type, base64, name: C.str(String(img.name || "Screenshot " + (i + 1)), 120) };
+        });
+        if (total > 4_500_000) C.fail("These screenshots are too large together. Read them in two groups.");
+        const r = await call(ctx, "transcribe_questions", { images: clean });
+        const lines = r.lines.filter((l) => String(l.text || "").trim());
+        const text = clean.map((_, i) => lines.filter((l) => l.image === i + 1).map((l) => l.text.trim()).join("\n")).filter(Boolean).join("\n\n");
+        return { text, unreadable: r.unreadable || [], screenshots: clean.length, lines: lines.length };
+      }
+      // Fix plan 1.4: save a portal's questions once and reuse them.
+      if (action === "save_portal_template" || action === "delete_portal_template") {
+        owner(ctx);
+        if (action === "delete_portal_template") {
+          const row = Templates.isSaved(body.template_id) ? await repo.app(ctx, Templates.recordId(body.template_id)) : null;
+          if (!row || row.content.kind !== Templates.KIND) C.fail("Template not found.", 404);
+          row.content.deleted_at = C.now();
+          await repo.save(ctx, row, brain, "PORTAL_TEMPLATE_REMOVED");
+          return { removed: true };
+        }
+        const source = await repo.app(ctx, C.id(body.application_id));
+        if (source.content.kind) C.fail("Save a template from a funder application.");
+        const portal = Portals.forApp(source).portal;
+        const templateId = Templates.idFor(ctx.org_id, portal?.id || "none", body.name);
+        let previous = null;
+        try { previous = await repo.app(ctx, templateId); } catch (e) { if (e.status !== 404) throw e; }
+        const content = Templates.fromApp(source, body.name, ctx, previous && !previous.content.deleted_at ? previous.content : null);
+        const saved = previous
+          ? await repo.save(ctx, { ...previous, content }, brain, "PORTAL_TEMPLATE_SAVED")
+          : await saveNewApplication(ctx, { id: templateId, org_id: ctx.org_id, revision: 0, content, questions: [], answers: [] }, brain, "PORTAL_TEMPLATE_SAVED");
+        return { template: Templates.summary(saved) };
+      }
+      if (action === "radar_profile") {
+        const fields = Profile.build(brain).fields;
+        return { fields: [["tax_status", "certifications"], ["public_charity_status", "certifications"], ["uei", "uei"], ["sam_status", "sam_status"]].map(([id, target]) => {
+          const f = fields.find((x) => x.id === id);
+          const src = f.sources?.[0];
+          return { id, label: f.label, target, status: f.status, value: f.status === "FILLED" ? f.value : "",
+            source: src ? [src.source_reference || src.display_name, src.source_locator].filter(Boolean).join(" · ") : null, hints: f.hints || [] };
+        }) };
+      }
       if (action === "save_voice") {
         owner(ctx);
         await repo.db.rpc("gf_set_voice", {
@@ -726,6 +900,71 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
         });
         return { saved: true };
       }
+      // Core Proposal (fix plan 2.1): open (creating it the first time) and
+      // write one section at one length per call, so a page can show progress.
+      if (action === "core_proposal") {
+        let app = await coreProposal(ctx);
+        if (!app) {
+          const created = Core.create(brain);
+          app = { id: Core.idFor(ctx.org_id), org_id: ctx.org_id, revision: 0,
+            content: { ...created.content, created_by: ctx.user_id, created_at: C.now() }, questions: created.questions, answers: [] };
+          app = await saveNewApplication(ctx, app, brain, "CORE_PROPOSAL_CREATED");
+        } else if (Core.sync(app, brain)) {
+          await repo.save(ctx, app, brain, "CORE_PROPOSAL_SYNCED");
+        }
+        return { app: Feedback.visible(app, brain, ctx.role), core: Core.view(app, brain) };
+      }
+      if (action === "core_proposal_section") {
+        const app = await coreProposal(ctx);
+        if (!app) C.fail("Open the Core Proposal first.", 404);
+        checkRevision(body, app);
+        const q = app.questions.find((x) => x.id === body.question_id);
+        if (!q) C.fail("Core Proposal section not found.", 404);
+        await draftQuestion(ctx, brain, app, q, app.answers.find((a) => a.question_id === q.id), true);
+        await repo.save(ctx, app, brain, "CORE_PROPOSAL_SECTION");
+        return { app: Feedback.visible(app, brain, ctx.role), core: Core.view(app, brain) };
+      }
+      // Portal Profile (fix plan 2.2): type a missing value, or pick between
+      // two approved facts that disagree.
+      if (action === "save_portal_field") {
+        if (body.brain_revision !== brain.revision) C.fail("Truth changed. Refresh before saving.", 409);
+        const fact = Profile.factFor(C.str(body.field || "", 60), body.value, ctx);
+        await repo.writeBrain(ctx, brain, [{ table: "gf_facts", id: C.randomUUID(), content: fact }]);
+        return { saved: true, approved: fact.verification_status === "APPROVED" };
+      }
+      if (action === "save_portal_selection") {
+        owner(ctx);
+        if (body.brain_revision !== brain.revision) C.fail("Truth changed. Refresh before saving.", 409);
+        const field = Profile.build(brain).fields.find((f) => f.id === body.field);
+        if (!field?.options?.some((o) => o.fact_id === body.fact_id)) C.fail("Choose one of the approved values for this field.");
+        try {
+          await repo.db.rpc("gf_set_portal_selection", { p_org: ctx.org_id, p_actor: ctx.user_id, p_expected: body.brain_revision, p_field: field.id, p_fact: body.fact_id });
+        } catch (e) {
+          if (/Revision conflict/.test(e.message)) C.fail("Organization settings changed. Refresh before saving.", 409);
+          if (/PGRST202|Could not find the function|does not exist/.test(String(e.code) + e.message))
+            C.fail("Saving a Portal Profile choice is waiting on a database update.", 503);
+          throw e;
+        }
+        return { saved: true };
+      }
+      if (action === "save_ai_policy") {
+        owner(ctx);
+        const policy = Conditions.normalizePolicy(body.policy);
+        try {
+          await repo.db.rpc("gf_set_ai_policy", {
+            p_org: ctx.org_id,
+            p_actor: ctx.user_id,
+            p_expected: body.brain_revision,
+            p_policy: { ...policy, updated_by: ctx.user_id, updated_at: C.now() },
+          });
+        } catch (e) {
+          if (/Revision conflict/.test(e.message)) C.fail("Organization settings changed. Refresh before saving.", 409);
+          if (/PGRST202|Could not find the function|does not exist/.test(String(e.code) + e.message))
+            C.fail("Saving an AI policy is waiting on a database update. Until then OA uses the built-in policy.", 503);
+          throw e;
+        }
+        return { saved: true };
+      }
       if (action === "save_fact") {
         if (body.brain_revision !== brain.revision)
           C.fail("Truth changed. Refresh before saving.", 409);
@@ -733,11 +972,11 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
         if (previous?.read_only || body.fact?.research || body.fact?.fact_key?.startsWith("research:")) C.fail("Research records are read-only. Update the versioned research package instead.", 403);
         if (body.id && !previous) C.fail("Fact not found", 404);
         if (previous) checkRevision(body, previous);
-        const fact = C.validateFact(
+        const fact = Programs.normalizePeriod(C.validateFact(
           { ...previous, ...body.fact },
           ctx,
           previous,
-        );
+        ));
         if (
           fact.program_id &&
           !brain.programs.some((p) => p.id === fact.program_id)
@@ -792,6 +1031,35 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
         await repo.writeBrain(ctx, brain, changes);
         return { saved: true };
       }
+      // Fix plan 3.2: one decision per conflicting subject (including the
+      // legal name history), and bulk decisions from the side-by-side review.
+      if (action === "resolve_fact_subject" || action === "bulk_review") {
+        owner(ctx);
+        if (body.brain_revision !== brain.revision) C.fail("Truth changed. Refresh before saving.", 409);
+        const changes = action === "bulk_review" ? Review.bulk(brain, body, ctx) : Review.resolve(brain, body, ctx);
+        if (action === "bulk_review") {
+          const approved = new Set(changes.filter((c) => c.content.grant_use_allowed).map((c) => c.content.source_document_id).filter(Boolean));
+          for (const docId of [...new Set(Array.isArray(body.approve_sources) ? body.approve_sources : [])]) {
+            if (!approved.has(docId)) C.fail("Approve a source only together with a fact from it.");
+            const source = brain.documents.some((d) => d.id === docId) ? await repo.document(ctx, docId) : null;
+            if (!source || source.sensitivity_level === "RESTRICTED" || source.extraction_status !== "COMPLETE" || source.status !== "AVAILABLE")
+              C.fail("This source cannot be approved for grant use. Review the document first.");
+            const { id, revision, updated_at, ...content } = source;
+            changes.push({ table: "gf_documents", id, content: { ...content, external_use_allowed: true } });
+          }
+        }
+        await repo.writeBrain(ctx, brain, changes);
+        return { saved: changes.length };
+      }
+      // Fix plan 3.1: the one-time program status check, and linking results
+      // to the program and period they come from.
+      if (action === "confirm_program_statuses" || action === "link_results") {
+        owner(ctx);
+        if (body.brain_revision !== brain.revision) C.fail("Truth changed. Refresh before saving.", 409);
+        const changes = action === "link_results" ? Programs.link(brain, body.links) : Programs.confirm(brain, body.programs, ctx);
+        await repo.writeBrain(ctx, brain, changes);
+        return { saved: changes.length };
+      }
       if (action === "save_program") {
         owner(ctx);
         if (body.brain_revision !== brain.revision)
@@ -802,17 +1070,11 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
         const p = { ...old, ...body.program };
         p.name = C.str(p.name, 200);
         p.description = C.str(p.description || "", 10000);
-        if (
-          ![
-            "PLANNING",
-            "PRE_LAUNCH",
-            "ACTIVE",
-            "PAUSED",
-            "COMPLETED",
-            "DISCONTINUED",
-          ].includes(p.status)
-        )
-          C.fail("Invalid program status");
+        if (!Programs.valid(p.status)) C.fail("Invalid program status");
+        // The owner saw and chose the status in the editor: the one-time
+        // status check (fix plan 3.1) need not ask about this program again.
+        p.status_confirmed_at = C.now();
+        p.status_confirmed_by = ctx.user_id;
         if (
           p.parent_program_id &&
           !brain.programs.some(
@@ -925,6 +1187,8 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
           C.fail(
             "Restricted documents are excluded from AI extraction. Enter restricted fields manually.",
           );
+        if (d.document_type === "FUNDER_PAGE")
+          C.fail("A funder's page describes the funder, not your organization, so it is not read for facts. It is used as a funder source instead.");
         if (d.extraction_status !== "COMPLETE")
           C.fail("Complete text extraction first.");
         return proposeBatch(repo, call, ctx, brain, d, body);
@@ -1005,7 +1269,7 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
           answers: [],
         };
         if(source){
-          prepareParsed(app,P.basic(source.blocks.map(b=>({...b,source_document_id:source.id}))),brain);
+          prepareParsed(app,Intake.parse(source.blocks.map(b=>({...b,source_document_id:source.id}))),brain);
           if(!app.questions.length){const d=Import.diagnosis({failure_code:'NO_APPLICATION_FOUND'});app.content.status='NEEDS_INPUT';app.content.application_import={status:'NEEDS_SOURCE_REVIEW',failure_code:d.code,url:null,diagnosis:d,attempts:[],warnings:[d.message],review_required:true};app.content.inputs.push({id:C.randomUUID(),origin:'APPLICATION_IMPORT',status:'OPEN',prompt:d.message,reason:d.title});}
         }else{
           const found=await Import.discover(url?{application_url:url}:{},applicationFetch);
@@ -1061,8 +1325,9 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
         }
         let reading;
         try {reading = await G.load(repo,ctx,brain,app);} catch(e) {reading=G.read([],app);reading.warnings.push(e.message);}
+        const intake=Portals.forApp(app);
         return {
-          app: {...Feedback.visible(app,brain,ctx.role), content:{...Feedback.visible(app,brain,ctx.role).content,eligibility:C.eligibility(app.content.eligibility,C.authorizedFacts(brain,app.id)).map(r=>Eligibility.effective(r,brain,app.id))},writing_brief: W.brief(brain,app,reading),requirements_checklist:{...Requirements.diagnostics(reading),review_current:Requirements.issues(app,brain).length===0,entries:Requirements.entries(app,brain)},project_validation:{...Project.validate(app.content.project_model,app.content),...(ctx.role!=='OWNER'&&Project.hasRestrictedSources(app.content.project_model,brain)?{totals:null,restricted:true}:{})},proposal_analysis:Proposal.analyze(app,brain),ai_condition_review:Conditions.context(app,brain,reading),guidance_reviews:app.answers.map(a=>{const q=app.questions.find(q=>q.id===a.question_id),packet=Guidance.guidance(brain,app,reading,q);return {question_id:a.question_id,packet,trace:a.guidance_trace,current:Guidance.current(a.guidance_trace,packet,app,brain,q,a.draft_text)};}),reviewer_issues:Feedback.issues(app,brain),strategy_guidance_review:{packet:Guidance.guidance(brain,app,reading),trace:app.content.strategy_guidance_trace,current:Guidance.current(app.content.strategy_guidance_trace,Guidance.guidance(brain,app,reading),app,brain,null,Guidance.strategyText(app.content.strategy))}},
+          app: {...Feedback.visible(app,brain,ctx.role), content:{...Feedback.visible(app,brain,ctx.role).content,eligibility:C.eligibility(app.content.eligibility,C.authorizedFacts(brain,app.id)).map(r=>Eligibility.effective(r,brain,app.id))},writing_brief: W.brief(brain,app,reading),requirements_checklist:{...Requirements.diagnostics(reading),review_current:Requirements.issues(app,brain).length===0,entries:Requirements.entries(app,brain)},project_validation:{...Project.validate(app.content.project_model,app.content),...(ctx.role!=='OWNER'&&Project.hasRestrictedSources(app.content.project_model,brain)?{totals:null,restricted:true}:{})},proposal_analysis:Proposal.analyze(app,brain),ai_condition_review:Conditions.context(app,brain,reading),readiness:Readiness.evaluate(app,brain,reading),question_intake:{...intake,message:Portals.message(intake.portal,intake.template),saved_templates:Templates.forApp(app,await repo.listApps(ctx,{includeTemplates:true}))},portal_pack:Profile.pack(app,brain),guidance_reviews:app.answers.map(a=>{const q=app.questions.find(q=>q.id===a.question_id),packet=Guidance.guidance(brain,app,reading,q);return {question_id:a.question_id,packet,trace:a.guidance_trace,current:Guidance.current(a.guidance_trace,packet,app,brain,q,a.draft_text)};}),reviewer_issues:Feedback.issues(app,brain),strategy_guidance_review:{packet:Guidance.guidance(brain,app,reading),trace:app.content.strategy_guidance_trace,current:Guidance.current(app.content.strategy_guidance_trace,Guidance.guidance(brain,app,reading),app,brain,null,Guidance.strategyText(app.content.strategy))}},
           brain: repo.publicBrain(brain, ctx, app.id, app),
           snapshots: await repo.db.select("gf_snapshots", {
             org_id: "eq." + ctx.org_id,
@@ -1127,12 +1392,24 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
         checkRevision(body, app);
         if (["SUBMITTED", "ARCHIVED"].includes(app.content.status))
           C.fail("Submitted applications are immutable. Create a new application for a new cycle.", 409);
+        // OA proposes the program rather than stopping (fix plan 1.1/1.3); the
+        // choice is labeled as a suggestion for review.
+        let prepared = await suggest(app, brain);
         if (!app.content.primary_program_id)
-          C.fail("Choose a primary program first.");
+          C.fail("OA could not match a program to this funder, and none of your programs has approved facts yet. Choose a program under Edit details & strategy.");
+        // Keep the AI conditions that will govern this strategy on the application.
+        const reading = await G.load(repo, ctx, brain, app);
+        Conditions.gate(app, brain, reading);
+        if (Conditions.record(app, brain, reading)) prepared = true;
+        if (prepared) {
+          if (app.content.strategy) app.content.strategy.approved = false;
+          invalidate(app);
+          await repo.save(ctx, app, brain, "STRATEGY_PREPARED");
+        }
         const queued = await repo.strategyJobs.enqueue(ctx, app.id, strategyInputHash(app, brain), app.revision, brain.revision);
         if (queued.created) await startJob(ctx, queued.job);
         const job = queued.created ? (await repo.strategyJobs.status(ctx, app.id)) || queued.job : queued.job;
-        return { job: publicJob(job), created: queued.created };
+        return { job: publicJob(job), created: queued.created, ...(prepared ? { app: Feedback.visible(app, brain, ctx.role) } : {}) };
       }
       if(action==='first_draft_status')return {app:Feedback.visible(app,brain,ctx.role),pending:First.pending(app,brain).map(q=>q.id)};
       checkRevision(body, app);
@@ -1202,6 +1479,7 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
         const facts=C.authorizedFacts(brain,app.id).filter(f=>(!f.org_id||f.org_id===ctx.org_id)&&!f.research&&(!f.program_id||f.program_id===app.content.primary_program_id));
         const data=await call(ctx,'funder_history',{funder:app.content.funder_name,application:app.content.grant_program_name,sources,evidence:facts,questions:app.questions.map(q=>q.question_text),methodology_rules:METHODOLOGY.rules});
         app.content.funder_history=History.grounded(data,sources,facts);
+        await refreshAmount(app,brain);
       }else if(action==='attach_funder_history'){
         let source=brain.documents.find(d=>d.id===body.source_document_id&&C.visible(d,ctx.role));
         if(body.base64){source=await upload(ctx,brain,{...body,document_type:'GRANT_REPORT'});brain=await repo.brain(ctx);}
@@ -1211,7 +1489,10 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
       }else if(action==='attach_application'){
         let source=brain.documents.find(d=>d.id===body.source_document_id&&C.visible(d,ctx.role));
         if(body.base64||body.text?.trim()){
-          source=await upload(ctx,brain,body.base64?{...body,document_type:'GRANT_APPLICATION'}:{filename:'application.txt',title:app.content.grant_program_name,document_type:'GRANT_APPLICATION',base64:Buffer.from(C.str(body.text,100000)).toString('base64')});brain=await repo.brain(ctx);
+          // Text read from screenshots is labeled so its source is never mistaken for the funder's own file.
+          const transcribed=!body.base64&&body.transcribed===true;
+          source=await upload(ctx,brain,body.base64?{...body,document_type:'GRANT_APPLICATION'}:{filename:'application.txt',title:app.content.grant_program_name+(transcribed?' (questions read from screenshots)':''),document_type:'GRANT_APPLICATION',base64:Buffer.from(C.str(body.text,100000)).toString('base64')});brain=await repo.brain(ctx);
+          app.content.questions_transcribed=transcribed?{at:C.now(),by:ctx.user_id}:null;
         }
         if(!source||source.extraction_status!=='COMPLETE'||source.sensitivity_level==='RESTRICTED'||source.internal_only)C.fail('Upload a readable application first.');
         if(!Array.isArray(source.blocks))source=await repo.document(ctx,source.id);
@@ -1219,17 +1500,54 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
           app.content.original_source_document_ids=[...new Set([...(app.content.original_source_document_ids||[]),app.content.source_document_id])];
         }
         app.content.source_document_id=source.id;
-        const parsed=P.basic(source.blocks.map(b=>({...b,source_document_id:source.id})));
+        const parsed=Intake.parse(source.blocks.map(b=>({...b,source_document_id:source.id})));
+        Standard.release(app);
         if(!app.questions.length&&!app.answers.length)prepareParsed(app,parsed,brain);
         else app.content.reconciliation_preview=Requirements.preview(app,parsed,await G.load(repo,ctx,brain,app),brain);
         app.content.parser_reviewed=false;app.content.requirements_review=null;
         app.content.application_import={...app.content.application_import,status:'USER_PROVIDED_APPLICATION',review_required:true};
+      }else if(action==='accept_suggestion'){
+        const key=body.item==='program'?'program_selection':body.item==='amount'?'amount_selection':null;
+        if(!key)C.fail('Choose a suggestion to accept.');
+        if(app.content[key]?.status!=='PROPOSED')C.fail('There is no OA suggestion to accept here.',409);
+        app.content[key]={...app.content[key],status:'CONFIRMED',confirmed_by:ctx.user_id,confirmed_at:C.now()};
+      }else if(action==='funder_giving'){
+        if(!givingLoader)C.fail('Looking up funder giving is not available here.',503);
+        if(body.ein!=null&&body.ein!==''){const e=Giving.ein(body.ein);if(!e)C.fail('Enter the funder’s 9-digit EIN.');app.content.funder_ein=Giving.formatEin(e);}
+        app.content.funder_giving=await Giving.lookup({ein:app.content.funder_ein,name:app.content.funder_name},givingLoader());
+        await refreshAmount(app,brain);
+      }else if(action==='apply_portal_template'&&Templates.isSaved(body.template_id)){
+        // A template the owner saved from an earlier application on this portal.
+        const row=await repo.app(ctx,Templates.recordId(body.template_id));
+        if(row.content.kind!==Templates.KIND||row.content.deleted_at)C.fail('Template not found.',404);
+        if(app.questions.length&&!Standard.only(app))C.fail('This application already has the funder’s own questions. A template would replace them.',409);
+        Standard.release(app);
+        app.questions=Templates.questions(row);
+        app.content.portal_template={id:body.template_id,name:row.content.template_name,version:row.content.version,applied_at:C.now(),missing_steps:[]};
+      }else if(action==='apply_portal_template'){
+        // Likely questions from a shared portal form (fix plan 1.4). Steps the
+        // template has not captured are covered by OA's standard questions.
+        const t=Portals.template(C.str(body.template_id||'',100));
+        if(!t)C.fail('Portal template not found.',404);
+        if(app.questions.length&&!Standard.only(app))C.fail('This application already has the funder’s own questions. A template would replace them.',409);
+        Standard.release(app);
+        const missing=Portals.summary(t).missing_steps;
+        app.questions=[...Portals.questions(t),...(missing.length?Standard.questions():[])];
+        app.content.portal_template={id:t.id,version:t.version,applied_at:C.now(),missing_steps:missing};
+        if(missing.length)app.content.standard_questions={version:Standard.VERSION,applied_at:C.now()};
       }else if(action==='prepare_first_draft'){
-        if(!app.questions.length)C.fail('Import or upload the full application questions first.');
+        // Draft now (fix plan 1.1). Only true blockers stop it; everything else
+        // becomes a note on the draft. Missing questions fall back to OA's
+        // standard questions; a long source is flagged, not refused.
         const reading=await G.load(repo,ctx,brain,app);
-        if(!reading.complete)C.fail('The complete application source is unavailable or too large. Review the remaining source text before drafting.',413);
+        const before=Readiness.evaluate(app,brain,reading);
+        if(!before.can_draft)C.fail('Draft now is stopped: '+before.blockers.map(b=>b.label+': '+b.detail).join(' '),409);
+        Standard.apply(app);
         if(body.source_warning)app.content.warnings=[...new Set([...(app.content.warnings||[]),C.str(body.source_warning,1000)])];
+        Conditions.record(app,brain,reading);
+        await suggest(app,brain);
         First.prepare(brain,app,reading);
+        app.content.first_draft={...app.content.first_draft,flags:Readiness.flags(Readiness.evaluate(app,brain,reading)),standard_questions:app.questions.some(q=>q.standard_set),portal_template:app.content.portal_template?.id||null};
       }else if(action==='first_draft_question'){
         if(!app.content.first_draft)C.fail('Start Prepare first draft first.');
         const q=app.questions.find(q=>q.id===body.question_id);if(!q)C.fail('Question not found',404);
@@ -1252,7 +1570,7 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
         if(!reading.complete)C.fail('The source packet is unreadable or truncated. Supply the missing material before proposing repairs. Existing answers are unchanged.',413);
         const blocks=reading.blocks.map(b=>({...b,source_document_id:b.document_id,locator:b.document_id===app.content.source_document_id?b.locator:b.title+' / '+b.locator}));
         let parsed=P.basic(blocks);
-        if(action==='parse'){Conditions.gate(app,brain,reading,'PREPARATION');}if(action==='parse')parsed=P.normalize(await call(ctx,'parse',{blocks,source_warnings:reading.warnings}),blocks);
+        if(action==='parse'){Conditions.gate(app,brain,reading,'PREPARATION');Conditions.record(app,brain,reading);}if(action==='parse')parsed=P.normalize(await call(ctx,'parse',{blocks,source_warnings:reading.warnings}),blocks);
         app.content.reconciliation_preview=Requirements.preview(app,parsed,reading,brain);
       }else if(action==='apply_reconciliation'){
         const reading=await G.load(repo,ctx,brain,app);
@@ -1277,12 +1595,14 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
       } else if (action === "save_application") {
         const previousSources=C.hash([app.content.source_document_id,app.content.additional_source_document_ids||[]]);
         const previousStrategyInputs=strategyInputHash(app,brain);
+        const previousProgram=app.content.primary_program_id||null,previousAmount=app.content.request_amount??null,previousEin=app.content.funder_ein||null;
         const keys = [
           "funder_name",
           "grant_program_name",
           "application_cycle",
           "deadline",
           "request_amount",
+          "funder_ein",
           "primary_program_id",
           "secondary_program_ids",
           "additional_source_document_ids",
@@ -1296,6 +1616,7 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
         for(const k of ["funding_purpose","funder_priorities","rubric_or_scoring","match_requirement","grant_period"])if(k in body.application)app.content[k]=C.str(body.application[k]||"",12000);
         for(const k of ["allowable_costs","prohibited_costs"])if(k in body.application){if(!Array.isArray(body.application[k])||body.application[k].length>30)C.fail("Provide a bounded list of funder cost rules.");app.content[k]=body.application[k].map(v=>C.str(v,1000));}
         if(app.content.request_amount!=null && (!Number.isFinite(app.content.request_amount)||app.content.request_amount<0))C.fail("Enter a valid nonnegative request amount.");
+        if("funder_ein" in body.application){const e=body.application.funder_ein?Giving.ein(body.application.funder_ein):null;if(body.application.funder_ein&&!e)C.fail("Enter the funder’s 9-digit EIN.");app.content.funder_ein=e?Giving.formatEin(e):null;}
         if (
           app.content.primary_program_id &&
           !brain.programs.some((p) => p.id === app.content.primary_program_id)
@@ -1324,6 +1645,15 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
           app.content.strategy.approved = true;
           app.content.strategy.reviewed_by = ctx.user_id;
         }
+        // An OA-suggested program becomes the person's choice when they pick a
+        // different program or approve the strategy built on the suggestion.
+        const amountProposed = app.content.amount_selection?.status === "PROPOSED";
+        if (amountProposed && ("request_amount" in body.application && (app.content.request_amount ?? null) !== previousAmount || body.application.strategy_approved))
+          app.content.amount_selection = { ...app.content.amount_selection, status: "CONFIRMED", confirmed_by: ctx.user_id, confirmed_at: C.now() };
+        if ((app.content.funder_ein || null) !== previousEin) { app.content.funder_giving = null; if (givingLoader) await refreshAmount(app, brain); }
+        const proposed = app.content.program_selection?.status === "PROPOSED";
+        if (proposed && (body.application.strategy_approved || ("primary_program_id" in body.application && body.application.primary_program_id !== previousProgram)))
+          app.content.program_selection = { ...app.content.program_selection, status: "CONFIRMED", confirmed_by: ctx.user_id, confirmed_at: C.now() };
         invalidateAnswers(app);
       } else if (action === "save_questions") {
         if (!Array.isArray(body.questions) || body.questions.length > 150)
@@ -1346,8 +1676,6 @@ function service(repo, ai, { dispatch = null, applicationFetch = null } = {}) {
       } else if (action === "confirm_parser") {
         Requirements.review(app,brain,await G.load(repo,ctx,brain,app),body,ctx);
       } else if (action === "draft") {
-        if (!app.content.parser_reviewed)
-          C.fail("First check the questions against the funder's application, then choose Confirm extraction review at the top of Questions & drafts. Adding or changing a question requires this check again.");
         if (!app.content.strategy?.approved)
           C.fail("Open Strategy & eligibility, choose your program, and save a reviewed strategy before drafting.");
         const q = app.questions.find((q) => q.id === body.question_id);

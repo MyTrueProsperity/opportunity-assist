@@ -89,11 +89,16 @@ function makeHandler({ env = process.env, fetcher = (...a) => fetch(...a), today
       source_stale: "is.false",
       eligibility_status: "neq.INELIGIBLE",
       rubric_version: "eq." + M.RUBRIC_VERSION,
-      select: "opportunity_id,headline_score,recommendation,confidence",
+      select: "opportunity_id,headline_score,recommendation,confidence,factors",
       order: "headline_score.desc.nullslast",
-      limit: "60",
+      limit: "200",
     }, token);
     if (!scores.length) return [];
+    // Recalculate from the saved ratings so a scoring rule change (for
+    // example a hold instead of a cap at 74) ranks leads the same way the app does.
+    scores.forEach((s) => { const c = M.fromStored(s); s.headline_score = c.headline; s.recommendation = c.recommendation || s.recommendation; });
+    scores.sort((a, b) => (b.headline_score ?? -1) - (a.headline_score ?? -1));
+    scores.splice(60);
     const [opps, decisions] = await Promise.all([
       sbSelect("opportunities", { id: "in.(" + scores.map((s) => s.opportunity_id).join(",") + ")", select: "id,title,category,geography,deadline,funding_amount,funding_amount_label,requirements,source_active" }, token),
       sbSelect("pursue_decisions", { org_id: "eq." + org.id, select: "opportunity_id,decision,decided_at", order: "decided_at.desc" }, token),

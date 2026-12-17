@@ -134,6 +134,10 @@ function repository(env = process.env, fetcher = fetch, db = createDb(env, fetch
         revision: workspace.brain_revision,
         voice: workspace.voice,
         framework: workspace.framework || null,
+        // NULL until an owner saves one; ai-conditions.js then uses the built-in default.
+        ai_policy: workspace.ai_policy || null,
+        // Portal Profile picks between disagreeing facts (fix plan 2.2).
+        portal_profile: workspace.portal_profile || null,
         facts: full ? [...orgFacts, ...researchFacts(research)] : orgFacts,
         research: full ? research : null,
         research_summary: full ? researchSummary(research) : research,
@@ -279,16 +283,37 @@ function repository(env = process.env, fetcher = fetch, db = createDb(env, fetch
       if (!opportunity) fail("The opportunity behind this pipeline item is unavailable",404);
       // Follow only the records linked to this organization's owned pipeline item.
       const [funding_program] = opportunity.funding_program_id ? await db.select("funding_programs", {
-        id:"eq."+id(opportunity.funding_program_id),select:"id,source_name,canonical_program_name,source_url,application_url,review_status,last_verified_at",limit:1,
+        id:"eq."+id(opportunity.funding_program_id),select:"id,source_name,canonical_program_name,source_url,application_url,review_status,last_verified_at,award_min,award_max",limit:1,
       }) : [];
       const [funding_cycle] = opportunity.source_cycle_id && opportunity.funding_program_id ? await db.select("funding_cycles", {
         id:"eq."+id(opportunity.source_cycle_id),program_id:"eq."+id(opportunity.funding_program_id),select:"id,cycle_key,deadline,status",limit:1,
       }) : [];
       return { ...item, opportunity, funding_program, funding_cycle };
     },
-    async listApps(ctx) {
+    // Fix plan 4.1: the links Grant Factory can use to describe each pipeline
+    // card (its opportunity's source and the funder's application address).
+    async pipelineLinks(ctx) {
+      const items = await db.all("pipeline_items", { org_id: "eq." + ctx.org_id, select: "id,stage,opportunity_id" });
+      const groups = (list) => { const out = []; for (let i = 0; i < list.length; i += 100) out.push(list.slice(i, i + 100)); return out; };
+      const ids = [...new Set(items.map((i) => i.opportunity_id).filter(Boolean).map(id))];
+      const opps = (await Promise.all(groups(ids).map((g) => db.all("opportunities", { id: "in.(" + g.join(",") + ")", select: "id,source_url,funding_program_id" })))).flat();
+      const programIds = [...new Set(opps.map((o) => o.funding_program_id).filter(Boolean).map(id))];
+      const programs = (await Promise.all(groups(programIds).map((g) => db.all("funding_programs", { id: "in.(" + g.join(",") + ")", select: "id,source_name,application_url,source_url" })))).flat();
+      return { items, opps, programs };
+    },
+    // Question rows per application, with the flags that say whether they
+    // came from the funder or from a standard set or template.
+    async questionRows(ctx) {
+      return (await db.all("gf_questions", { org_id: "eq." + ctx.org_id, select: "application_id,content" })).map((q) => ({ application_id: q.application_id, standard_set: !!q.content?.standard_set, template_id: q.content?.template_id || null }));
+    },
+    // The workspace's Core Proposal (fix plan 2.1) is stored as an application
+    // record but is never listed as one.
+    // Special records (the Core Proposal, saved portal templates) are not
+    // applications and stay out of lists unless asked for.
+    async listApps(ctx, { includeCore = false, includeTemplates = false } = {}) {
       return (await db.all("gf_applications", { org_id: "eq." + ctx.org_id }))
         .map(flatten)
+        .filter((a) => (includeCore || a.kind !== "CORE_PROPOSAL") && (includeTemplates || a.kind !== "PORTAL_TEMPLATE"))
         .sort((a, b) => new Date(b.updated_at)-new Date(a.updated_at));
     },
     async canCollectSources(ctx){
