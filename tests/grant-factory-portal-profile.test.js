@@ -138,3 +138,13 @@ test('field matching is conservative: exact keys first, one clear display name, 
   assert.equal(Profile.splitAddress('PO Box 12 Sanford'),null);
   assert.equal(Profile.splitAddress('500 Oak Ave, Sanford, FL 32771, USA').country,'United States');
 });
+
+test('organization type words map to the portal option (education, health, arts), not only NTEE codes', () => {
+  const P = require('../netlify/lib/grant-factory/portal-profile');
+  const options = ['Arts, Culture and Humanities', 'Education', 'Health', 'Human Services'];
+  assert.equal(P.option('Youth education and workforce development', options), 'Education');
+  assert.equal(P.option('Community health clinic', options), 'Health');
+  assert.equal(P.option('Performing arts', options), 'Arts, Culture and Humanities');
+  assert.equal(P.option('B20', options), 'Education');
+  assert.equal(P.option('Something unrelated', options), null);
+});
