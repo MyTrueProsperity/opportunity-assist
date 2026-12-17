@@ -1162,9 +1162,13 @@
       return '<section class="gf-card gf-intake" aria-labelledby="gf-intake-title"><h3 id="gf-intake-title">Get the funder’s questions in</h3><p class="gf-intake-message">'+esc(said)+'</p>'+
         (k.portal?.url?'<p class="gf-note">Portal: <a href="'+esc(k.portal.url)+'" target="_blank" rel="noopener">'+esc(k.portal.name)+'</a>. Sign in there yourself; OA never signs in or submits for you.</p>':'')+
         '<ol class="gf-intake-paths">'+
-        '<li><h4>Paste the questions</h4><p>Copy them from the portal or the funder’s instructions, all at once. OA splits them into questions and reads character and word limits.</p><label class="gf-sr" for="gf-paste">Pasted questions</label><textarea id="gf-paste" rows="8" placeholder="Paste every question, with its limit if the portal shows one."></textarea>'+btn('load-pasted','Load questions','',true)+'</li>'+
+        '<li><h4>Paste the questions</h4><p>Copy them from the portal or the funder’s instructions, all at once. OA splits them into questions and reads character and word limits.</p><label class="gf-sr" for="gf-paste">Pasted questions</label><textarea id="gf-paste" rows="8" placeholder="Paste every question, with its limit if the portal shows one.">'+esc(s.pasteText||'')+'</textarea>'+btn('load-pasted','Load questions','',true)+
+        '<p class="gf-note" style="margin-top:10px">Only have screenshots of the portal form? OA can read them into the box above for you to check. Up to six at a time; every two screenshots use one AI reading.</p>'+
+        '<label class="gf-sr" for="gf-shots">Screenshots of the form</label><input type="file" id="gf-shots" accept="image/png,image/jpeg,image/webp,image/gif" multiple> '+btn('read-screenshots','Read screenshots')+
+        (s.pasteNote?'<p class="gf-note" role="status">'+esc(s.pasteNote)+'</p>':'')+'</li>'+
         '<li><h4>Upload the application</h4><p>A PDF, Word (DOCX) or text file of the application, up to 3 MB.</p>'+btn('attach-application','Upload application')+'</li>'+
         '<li><h4>Draft without the funder’s questions</h4>'+(t?'<p>'+(usingTemplate?'Using likely questions from the '+esc(t.name)+' template. ':'Start from the '+esc(t.name)+' template: likely questions to confirm in the portal. ')+(t.missing_steps?.length?'It doesn’t have '+esc(t.missing_steps.length<2?t.missing_steps.join(''):t.missing_steps.slice(0,-1).join(', ')+' or '+t.missing_steps.at(-1))+' yet, so OA’s standard questions stand in for those. ':'')+esc(t.note||'')+'</p>'+(usingTemplate?'':btn('apply-template','Use the template',t.id)):'<p>Draft now (above) writes to OA’s standard grant questions. They are replaced, and the draft kept for reference, when the funder’s questions arrive.</p>')+'</li>'+
+        ((k.saved_templates||[]).length?'<li><h4>Start from your saved template</h4>'+(k.saved_templates||[]).map(x=>'<p>'+esc(x.name)+' · '+x.question_count+' question'+(x.question_count===1?'':'s')+(x.source_funder?', saved from '+esc(x.source_funder):'')+(x.saved_at?' on '+esc(new Date(x.saved_at).toLocaleDateString()):'')+'. Likely questions to confirm in the portal. '+btn('apply-template','Use this template',x.id)+(s.data.role==='OWNER'?btn('remove-template','Remove',x.id):'')+'</p>').join('')+'</li>':'')+
         '</ol>'+(m?'<details><summary>What OA checked</summary>'+applicationImportView(false,true)+'</details>':'')+'</section>';
     }
     function applicationImportView(locked,embedded=false){
@@ -1232,7 +1236,11 @@
       else if(s.appTab==="portal-pack")box.innerHTML=portalPackView();
       else if(s.appTab==="reviewers")box.innerHTML=reviewerView(locked);
       else if (s.appTab === "questions") {
-        box.innerHTML = draftNotes() +
+        const intake = s.app.question_intake || {}, ownQs = (s.app.questions || []).filter((q) => !q.standard_set && !q.template_id);
+        const saveTemplate = !locked && s.data.role === "OWNER" && intake.portal && ownQs.length
+          ? '<div class="gf-card gf-template-save"><div class="gf-row"><p style="margin:0">Will you apply through ' + esc(intake.portal.name) + ' again? Save these ' + ownQs.length + " question" + (ownQs.length === 1 ? "" : "s") + " as a template, and the next application on " + esc(intake.portal.name) + " can start from them.</p>" + btn("save-template", "Save as a template") + "</div></div>"
+          : "";
+        box.innerHTML = draftNotes() + saveTemplate +
           '<div class="gf-card"><div class="gf-row"><h3>Application source</h3><div>' +
           (a.source_document_id?btn("document", "View original & extraction", a.source_document_id):"") + (!locked?btn("attach-application","Add complete application source"):"") +
           (s.app.writing_brief?.grant.sources||[]).filter(d=>d.id!==a.source_document_id).map(d=>btn("document", "Read "+d.title,d.id)).join(" ") +
@@ -1691,9 +1699,35 @@
           const text=main.querySelector('#gf-paste')?.value||'';
           if(!text.trim())throw Error('Paste the funder’s questions first.');
           if(Object.keys(s.unsaved).some(id=>s.unsaved[id]!==s.app.answers.find(x=>x.question_id===id)?.draft_text))throw Error('Save your changed answers before loading new questions.');
-          await mutate('attach_application',{text});
+          await mutate('attach_application',{text,transcribed:!!s.pasteTranscribed});
+          s.pasteText='';s.pasteNote='';s.pasteTranscribed=false;
           const n=s.app.questions.length;
           message(n?'Loaded '+n+' question'+(n===1?'':'s')+'. Check them against the funder’s form, then use Draft now.':'OA could not find questions in that text. Paste each question on its own line, with its limit if the portal shows one.',!n);
+        }else if(action==='read-screenshots'){
+          const input=main.querySelector('#gf-shots'),files=[...(input?.files||[])];
+          if(!files.length)throw Error('Choose one or more screenshots of the form first.');
+          if(files.length>6)throw Error('Read at most six screenshots at a time.');
+          s.pasteText=main.querySelector('#gf-paste')?.value||'';
+          // Large screenshots are scaled down in the browser and sent two at a time.
+          const images=await Promise.all(files.map(f=>shrinkImage(f)));
+          let lines=0;const unreadable=[],texts=[];
+          for(let i=0;i<images.length;i+=2){
+            message('Reading screenshot'+(images.length===1?'':'s')+' '+(i+1)+(i+1<images.length?' and '+(i+2):'')+' of '+images.length+'…');
+            const r=await api('transcribe_screenshots',{application_id:s.app.id,images:images.slice(i,i+2)});
+            if(r.text)texts.push(r.text);lines+=r.lines;unreadable.push(...r.unreadable.map(u=>u.replace(/^Screenshot (\d+)/,(m,n)=>'Screenshot '+(i+Number(n)))));
+          }
+          s.pasteText=[s.pasteText.trim(),...texts].filter(Boolean).join('\n\n');s.pasteTranscribed=true;
+          s.pasteNote='Read '+lines+' line'+(lines===1?'':'s')+' from '+images.length+' screenshot'+(images.length===1?'':'s')+'. Check every line against the portal, fix anything misread, then choose Load questions.'+(unreadable.length?' Could not read: '+unreadable.join('; ')+'.':'');
+          render();message('Screenshots read. Check the text in the box, then load the questions.');
+        }else if(action==='save-template'){
+          const intake=s.app.question_intake||{};
+          dialog('Save as a '+esc(intake.portal?.name||'portal')+' template','<p>The next application on '+esc(intake.portal?.name||'this portal')+' can start from these questions. They will be marked as likely questions to confirm against the portal, because forms change.</p>'+field('name','Template name',intake.template?.name||((intake.portal?.name||'Portal')+' questions')),async v=>{
+            const r=await api('save_portal_template',{application_id:s.app.id,name:v.get('name')});
+            await refresh();message('Saved “'+r.template.name+'” (version '+r.template.version+', '+r.template.question_count+' questions).');
+          });
+        }else if(action==='remove-template'){
+          if(!confirm('Remove this saved template? Applications that already used it keep their questions.'))return;
+          await api('delete_portal_template',{template_id:id});await refresh();message('Template removed.');
         }else if(action==='apply-template'){
           await mutate('apply_portal_template',{template_id:id});
           message('Loaded likely questions from the template. Confirm them in the portal, then use Draft now.');
@@ -2822,6 +2856,21 @@
       } finally {
         if(s.firstDraftProgress){s.firstDraftProgress=null;render();}
       }
+    }
+    // A screenshot scaled to at most 1,800 pixels on its longest side, as
+    // JPEG, so several fit in one request (fix plan 1.4).
+    async function shrinkImage(file) {
+      if (!/^image\/(png|jpeg|webp|gif)$/.test(file.type)) throw Error(file.name + ' is not a PNG, JPEG, WebP or GIF image.');
+      const url = URL.createObjectURL(file);
+      try {
+        const img = await new Promise((ok, bad) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => bad(Error(file.name + ' could not be opened as an image.')); i.src = url; });
+        const scale = Math.min(1, 1800 / Math.max(img.naturalWidth, img.naturalHeight));
+        const c = document.createElement('canvas');
+        c.width = Math.round(img.naturalWidth * scale); c.height = Math.round(img.naturalHeight * scale);
+        const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
+        const data = c.toDataURL('image/jpeg', 0.88);
+        return { name: file.name, media_type: 'image/jpeg', base64: data.slice(data.indexOf(',') + 1) };
+      } finally { URL.revokeObjectURL(url); }
     }
     async function filePayload(file) {
       if (file.size > 3145728) throw Error("File exceeds 3 MB.");

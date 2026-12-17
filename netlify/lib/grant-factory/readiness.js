@@ -31,12 +31,14 @@ function questionsItem(app,reading){
   const n=app.questions.length,paste={action:'paste-questions',label:'Paste questions'};
   const intake=Portals.forApp(app),login=intake.portal?'The application is behind a login at '+intake.portal.name+'. ':'';
   if(!n)return [SUGGESTED,'No funder questions yet. '+login+'Paste them'+(intake.template?', start from the '+intake.template.name+' template,':'')+' or Draft now with OA’s '+Standard.SET.length+' standard grant questions.',paste];
-  const template=app.content.portal_template&&Portals.template(app.content.portal_template.id);
+  // A built-in template, or one the owner saved from an earlier application.
+  const template=app.content.portal_template&&(Portals.template(app.content.portal_template.id)||(app.content.portal_template.name?{name:app.content.portal_template.name}:null));
   if(Standard.only(app)&&template)return [SUGGESTED,'Using likely questions from the '+template.name+' template; confirm them in the portal. '+(app.content.portal_template.missing_steps?.length?'OA’s standard questions stand in for '+listOf(app.content.portal_template.missing_steps,'and')+' until you paste those questions.':''),paste];
   if(Standard.only(app))return [SUGGESTED,'Drafting to OA’s '+n+' standard questions. Paste or upload the funder’s questions when you have them.',paste];
   const loaded=n+' question'+(n===1?'':'s')+' loaded';
   if(reading&&reading.sources?.length&&!reading.complete)return [SUGGESTED,loaded+'. The funder source is longer than OA reads at once; check the original for anything missed.',{tab:'questions',label:'Open questions'}];
   if(app.content.reconciliation_preview)return [SUGGESTED,loaded+'. Source repairs are waiting for your review; drafting uses the current questions.',{action:'reconciliation',label:'Review repairs'}];
+  if(app.content.questions_transcribed&&!app.content.parser_reviewed)return [SUGGESTED,loaded+', read from screenshots. Check each one against the portal before you submit.',{tab:'questions',label:'Open questions'}];
   if(!app.content.parser_reviewed)return [SUGGESTED,loaded+'. Glance at them against the funder’s form before you submit.',{tab:'questions',label:'Open questions'}];
   return [DONE,loaded+' and checked.'];
 }

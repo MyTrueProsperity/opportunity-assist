@@ -788,5 +788,40 @@
       "missing_information",
       "rounds"
     ]
+  },
+  "transcribe_questions": {
+    "type": "object",
+    "properties": {
+      "lines": {
+        "type": "array",
+        "maxItems": 800,
+        "items": {
+          "type": "object",
+          "properties": {
+            "image": {
+              "type": "integer"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "image",
+            "text"
+          ]
+        }
+      },
+      "unreadable": {
+        "type": "array",
+        "maxItems": 20,
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "required": [
+      "lines",
+      "unreadable"
+    ]
   }
 }

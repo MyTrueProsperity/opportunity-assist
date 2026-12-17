@@ -16,7 +16,7 @@ const Guidance = require("./writing-guidance");
 const History = require("./funder-history");
 const Conditions=require("./ai-conditions"),Feedback=require("./reviewer-register");
 const Readiness=require("./readiness"),Standard=require("./standard-questions"),Portals=require("./portals"),Intake=require("./question-intake");
-const Giving=require("./funder-giving"),Amount=require("./request-amount"),Profile=require("./portal-profile"),Core=require("./core-proposal"),Programs=require("./program-status"),Review=require("./fact-review"),Health=require("../../../assets/pipeline-health");
+const Giving=require("./funder-giving"),Amount=require("./request-amount"),Profile=require("./portal-profile"),Core=require("./core-proposal"),Programs=require("./program-status"),Review=require("./fact-review"),Health=require("../../../assets/pipeline-health"),Templates=require("./question-templates");
 const Requirements=require("./requirements"), Project=require("./project-model"), Proposal=require("./proposal-review"), Attachment=require("./attachment-review"), Eligibility=require("./eligibility");
 const { researchRules } = R;
 const { exportPackage } = require("./export");
@@ -834,6 +834,53 @@ function service(repo, ai, { dispatch = null, applicationFetch = null, givingLoa
         }
         return { items };
       }
+      // Fix plan 1.4: read screenshots of a portal form into text the person
+      // checks before loading. Nothing is saved here.
+      if (action === "transcribe_screenshots") {
+        const images = Array.isArray(body.images) ? body.images : [];
+        if (!images.length) C.fail("Choose at least one screenshot.");
+        // A few at a time keeps each reading inside the function's time limit;
+        // the page sends larger sets in pairs.
+        if (images.length > 4) C.fail("Read at most four screenshots at a time.");
+        let total = 0;
+        const clean = images.map((img, i) => {
+          const media_type = String(img?.media_type || "");
+          if (!["image/png", "image/jpeg", "image/webp", "image/gif"].includes(media_type)) C.fail("Screenshots must be PNG, JPEG, WebP or GIF images.");
+          const base64 = C.str(String(img.base64 || ""), 5_000_000);
+          if (!/^[A-Za-z0-9+/]+={0,2}$/.test(base64)) C.fail("Screenshot " + (i + 1) + " could not be read.");
+          const bytes = Math.floor(base64.length * 3 / 4);
+          if (bytes > 3_500_000) C.fail("Screenshot " + (i + 1) + " is larger than 3.5 MB. Take a smaller screenshot or crop it.");
+          total += bytes;
+          return { media_type, base64, name: C.str(String(img.name || "Screenshot " + (i + 1)), 120) };
+        });
+        if (total > 4_500_000) C.fail("These screenshots are too large together. Read them in two groups.");
+        const r = await call(ctx, "transcribe_questions", { images: clean });
+        const lines = r.lines.filter((l) => String(l.text || "").trim());
+        const text = clean.map((_, i) => lines.filter((l) => l.image === i + 1).map((l) => l.text.trim()).join("\n")).filter(Boolean).join("\n\n");
+        return { text, unreadable: r.unreadable || [], screenshots: clean.length, lines: lines.length };
+      }
+      // Fix plan 1.4: save a portal's questions once and reuse them.
+      if (action === "save_portal_template" || action === "delete_portal_template") {
+        owner(ctx);
+        if (action === "delete_portal_template") {
+          const row = Templates.isSaved(body.template_id) ? await repo.app(ctx, Templates.recordId(body.template_id)) : null;
+          if (!row || row.content.kind !== Templates.KIND) C.fail("Template not found.", 404);
+          row.content.deleted_at = C.now();
+          await repo.save(ctx, row, brain, "PORTAL_TEMPLATE_REMOVED");
+          return { removed: true };
+        }
+        const source = await repo.app(ctx, C.id(body.application_id));
+        if (source.content.kind) C.fail("Save a template from a funder application.");
+        const portal = Portals.forApp(source).portal;
+        const templateId = Templates.idFor(ctx.org_id, portal?.id || "none", body.name);
+        let previous = null;
+        try { previous = await repo.app(ctx, templateId); } catch (e) { if (e.status !== 404) throw e; }
+        const content = Templates.fromApp(source, body.name, ctx, previous && !previous.content.deleted_at ? previous.content : null);
+        const saved = previous
+          ? await repo.save(ctx, { ...previous, content }, brain, "PORTAL_TEMPLATE_SAVED")
+          : await saveNewApplication(ctx, { id: templateId, org_id: ctx.org_id, revision: 0, content, questions: [], answers: [] }, brain, "PORTAL_TEMPLATE_SAVED");
+        return { template: Templates.summary(saved) };
+      }
       if (action === "radar_profile") {
         const fields = Profile.build(brain).fields;
         return { fields: [["tax_status", "certifications"], ["public_charity_status", "certifications"], ["uei", "uei"], ["sam_status", "sam_status"]].map(([id, target]) => {
@@ -1278,8 +1325,9 @@ function service(repo, ai, { dispatch = null, applicationFetch = null, givingLoa
         }
         let reading;
         try {reading = await G.load(repo,ctx,brain,app);} catch(e) {reading=G.read([],app);reading.warnings.push(e.message);}
+        const intake=Portals.forApp(app);
         return {
-          app: {...Feedback.visible(app,brain,ctx.role), content:{...Feedback.visible(app,brain,ctx.role).content,eligibility:C.eligibility(app.content.eligibility,C.authorizedFacts(brain,app.id)).map(r=>Eligibility.effective(r,brain,app.id))},writing_brief: W.brief(brain,app,reading),requirements_checklist:{...Requirements.diagnostics(reading),review_current:Requirements.issues(app,brain).length===0,entries:Requirements.entries(app,brain)},project_validation:{...Project.validate(app.content.project_model,app.content),...(ctx.role!=='OWNER'&&Project.hasRestrictedSources(app.content.project_model,brain)?{totals:null,restricted:true}:{})},proposal_analysis:Proposal.analyze(app,brain),ai_condition_review:Conditions.context(app,brain,reading),readiness:Readiness.evaluate(app,brain,reading),question_intake:(()=>{const k=Portals.forApp(app);return {...k,message:Portals.message(k.portal,k.template)};})(),portal_pack:Profile.pack(app,brain),guidance_reviews:app.answers.map(a=>{const q=app.questions.find(q=>q.id===a.question_id),packet=Guidance.guidance(brain,app,reading,q);return {question_id:a.question_id,packet,trace:a.guidance_trace,current:Guidance.current(a.guidance_trace,packet,app,brain,q,a.draft_text)};}),reviewer_issues:Feedback.issues(app,brain),strategy_guidance_review:{packet:Guidance.guidance(brain,app,reading),trace:app.content.strategy_guidance_trace,current:Guidance.current(app.content.strategy_guidance_trace,Guidance.guidance(brain,app,reading),app,brain,null,Guidance.strategyText(app.content.strategy))}},
+          app: {...Feedback.visible(app,brain,ctx.role), content:{...Feedback.visible(app,brain,ctx.role).content,eligibility:C.eligibility(app.content.eligibility,C.authorizedFacts(brain,app.id)).map(r=>Eligibility.effective(r,brain,app.id))},writing_brief: W.brief(brain,app,reading),requirements_checklist:{...Requirements.diagnostics(reading),review_current:Requirements.issues(app,brain).length===0,entries:Requirements.entries(app,brain)},project_validation:{...Project.validate(app.content.project_model,app.content),...(ctx.role!=='OWNER'&&Project.hasRestrictedSources(app.content.project_model,brain)?{totals:null,restricted:true}:{})},proposal_analysis:Proposal.analyze(app,brain),ai_condition_review:Conditions.context(app,brain,reading),readiness:Readiness.evaluate(app,brain,reading),question_intake:{...intake,message:Portals.message(intake.portal,intake.template),saved_templates:Templates.forApp(app,await repo.listApps(ctx,{includeTemplates:true}))},portal_pack:Profile.pack(app,brain),guidance_reviews:app.answers.map(a=>{const q=app.questions.find(q=>q.id===a.question_id),packet=Guidance.guidance(brain,app,reading,q);return {question_id:a.question_id,packet,trace:a.guidance_trace,current:Guidance.current(a.guidance_trace,packet,app,brain,q,a.draft_text)};}),reviewer_issues:Feedback.issues(app,brain),strategy_guidance_review:{packet:Guidance.guidance(brain,app,reading),trace:app.content.strategy_guidance_trace,current:Guidance.current(app.content.strategy_guidance_trace,Guidance.guidance(brain,app,reading),app,brain,null,Guidance.strategyText(app.content.strategy))}},
           brain: repo.publicBrain(brain, ctx, app.id, app),
           snapshots: await repo.db.select("gf_snapshots", {
             org_id: "eq." + ctx.org_id,
@@ -1441,7 +1489,10 @@ function service(repo, ai, { dispatch = null, applicationFetch = null, givingLoa
       }else if(action==='attach_application'){
         let source=brain.documents.find(d=>d.id===body.source_document_id&&C.visible(d,ctx.role));
         if(body.base64||body.text?.trim()){
-          source=await upload(ctx,brain,body.base64?{...body,document_type:'GRANT_APPLICATION'}:{filename:'application.txt',title:app.content.grant_program_name,document_type:'GRANT_APPLICATION',base64:Buffer.from(C.str(body.text,100000)).toString('base64')});brain=await repo.brain(ctx);
+          // Text read from screenshots is labeled so its source is never mistaken for the funder's own file.
+          const transcribed=!body.base64&&body.transcribed===true;
+          source=await upload(ctx,brain,body.base64?{...body,document_type:'GRANT_APPLICATION'}:{filename:'application.txt',title:app.content.grant_program_name+(transcribed?' (questions read from screenshots)':''),document_type:'GRANT_APPLICATION',base64:Buffer.from(C.str(body.text,100000)).toString('base64')});brain=await repo.brain(ctx);
+          app.content.questions_transcribed=transcribed?{at:C.now(),by:ctx.user_id}:null;
         }
         if(!source||source.extraction_status!=='COMPLETE'||source.sensitivity_level==='RESTRICTED'||source.internal_only)C.fail('Upload a readable application first.');
         if(!Array.isArray(source.blocks))source=await repo.document(ctx,source.id);
@@ -1465,6 +1516,14 @@ function service(repo, ai, { dispatch = null, applicationFetch = null, givingLoa
         if(body.ein!=null&&body.ein!==''){const e=Giving.ein(body.ein);if(!e)C.fail('Enter the funder’s 9-digit EIN.');app.content.funder_ein=Giving.formatEin(e);}
         app.content.funder_giving=await Giving.lookup({ein:app.content.funder_ein,name:app.content.funder_name},givingLoader());
         await refreshAmount(app,brain);
+      }else if(action==='apply_portal_template'&&Templates.isSaved(body.template_id)){
+        // A template the owner saved from an earlier application on this portal.
+        const row=await repo.app(ctx,Templates.recordId(body.template_id));
+        if(row.content.kind!==Templates.KIND||row.content.deleted_at)C.fail('Template not found.',404);
+        if(app.questions.length&&!Standard.only(app))C.fail('This application already has the funder’s own questions. A template would replace them.',409);
+        Standard.release(app);
+        app.questions=Templates.questions(row);
+        app.content.portal_template={id:body.template_id,name:row.content.template_name,version:row.content.version,applied_at:C.now(),missing_steps:[]};
       }else if(action==='apply_portal_template'){
         // Likely questions from a shared portal form (fix plan 1.4). Steps the
         // template has not captured are covered by OA's standard questions.
